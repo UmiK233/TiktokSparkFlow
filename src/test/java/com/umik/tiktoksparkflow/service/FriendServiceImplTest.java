@@ -29,7 +29,8 @@ class FriendServiceImplTest {
         FriendSelectionMapper selectionMapper = mock(FriendSelectionMapper.class);
         when(browserRuntime.execute(any())).thenReturn(new FriendListSnapshot(
                 List.of("测试好友甲", "测试好友丙"),
-                java.util.Map.of("测试好友甲", "https://example.com/avatar.png")));
+                java.util.Map.of("测试好友甲", "https://example.com/avatar.png"),
+                java.util.Map.of()));
         when(friendListMapper.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(selectionMapper.load()).thenReturn(
                 new FriendSelectionEntity(List.of("测试好友丙")));
