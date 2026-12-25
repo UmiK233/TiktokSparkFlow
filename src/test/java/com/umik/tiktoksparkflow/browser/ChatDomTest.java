@@ -444,12 +444,21 @@ class ChatDomTest {
                     <button>全部</button><button>全部消息</button>
                     <button role="tab" aria-selected="false" onclick="
                       this.setAttribute('aria-selected','true');
-                      document.querySelectorAll('li:not(:last-child)').forEach(row => row.remove())
+                      document.querySelectorAll('li:not(:nth-child(63))').forEach(row => row.remove())
                     ">群消息</button>
                     <style>ul{height:500px;overflow-y:auto}li{height:10px}</style>
                     <ul></ul><main><header>未选择</header></main>
                     <script>
                     const list=document.querySelector('ul');
+                    const group = document.querySelector('button[role=tab]');
+                    let blocked = false;
+                    list.addEventListener('scroll', () => {
+                      if (!blocked && list.scrollTop > 0 && list.scrollTop + list.clientHeight >= list.scrollHeight) {
+                        blocked = true;
+                        group.disabled = true;
+                        setTimeout(() => group.disabled = false, 5600);
+                      }
+                    });
                     list.onscroll=()=>{
                       if (list.scrollTop>0 && list.children.length===63) {
                         list.insertAdjacentHTML('beforeend','<li><img><span class="nickname">滚动后加载</span></li>');
@@ -464,7 +473,10 @@ class ChatDomTest {
                     </script>
                     """)));
             var client = new TiktokCreatorClient(page, new TiktokSenderConfiguration(), new SendReceiptParser());
+            var loads = new java.util.concurrent.atomic.AtomicInteger();
+            page.onDOMContentLoaded(ignored -> loads.incrementAndGet());
             var snapshot = client.listFriendsWithAvatars();
+            assertEquals(1, loads.get(), "切换群消息不应重新请求私信首页");
             assertEquals(64, snapshot.friends().size());
             assertTrue(snapshot.friends().contains("滚动后加载"));
             assertEquals(ConversationType.DEFAULT, snapshot.conversationTypes().get("会话1"));

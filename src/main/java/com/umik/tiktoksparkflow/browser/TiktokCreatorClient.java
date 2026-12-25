@@ -436,9 +436,7 @@ public final class TiktokCreatorClient {
             java.util.Map<String, String> avatars,
             java.util.Map<String, ConversationType> conversationTypes
     ) {
-        navigateToChat();
-        // 页面导航完成不代表“朋友私信 / 群消息”二级标签已渲染；
-        // openConversationTab 会轮询至标签实际可点击，避免同步好友后立即失败。
+        // 好友扫描结束时群标签已经可见。重载私信页会丢失当前状态并再次等待网络加载。
         openConversationTab(ConversationType.GROUP.tabText());
         page.waitForTimeout(800);
         if (!waitForConversationListReady(Duration.ofSeconds(20))) return;
@@ -551,8 +549,15 @@ public final class TiktokCreatorClient {
         long fallbackAt = System.nanoTime() + Duration.ofSeconds(2).toNanos();
         long deadline = System.nanoTime() + CONVERSATION_TAB_READY_TIMEOUT.toNanos();
         while (System.nanoTime() < deadline) {
-            if (!useDefault && tryOpenConversationTab(tabText)) {
-                return group ? ConversationType.GROUP : ConversationType.FRIEND;
+            try {
+                if (!useDefault && tryOpenConversationTab(tabText)) {
+                    return group ? ConversationType.GROUP : ConversationType.FRIEND;
+                }
+            } catch (com.microsoft.playwright.TimeoutError timeout) {
+                if (!group || System.nanoTime() >= deadline) throw timeout;
+                // 标签可能仍被加载层遮挡，下轮重新定位，不强制点击。
+                requireNoRiskVerification();
+                log.info("群消息标签暂不可操作，等待页面就绪后重试");
             }
             if (!group && (useDefault || System.nanoTime() >= fallbackAt) && firstFriendEntryVisible()) {
                 log.info("使用当前会话列表，{}", dom.diagnostics());
@@ -567,6 +572,7 @@ public final class TiktokCreatorClient {
     private boolean tryOpenConversationTab(String tabText) {
         Locator tab = dom.tab(tabText);
         if (tab.count() != 1) return false;
+        if (tab.and(page.locator("[aria-selected='true']")).count() == 1) return true;
         tab.click(new Locator.ClickOptions().setTimeout(2000));
         page.waitForTimeout(600);
         if (tab.count() != 1) return false;
