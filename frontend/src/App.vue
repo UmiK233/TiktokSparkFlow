@@ -17,7 +17,7 @@ import {
 } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 
-const phase = ref('booting')
+const phase = ref('login')
 const login = ref({ status: 'NOT_INITIALIZED', detail: '正在检查本地浏览器资料' })
 const qrImage = ref('')
 const friends = ref([])
@@ -73,7 +73,6 @@ watch(savedOnDemand, enabled => {
 })
 const savingRuntimeSettings = ref(false)
 const sendingTestEmail = ref(false)
-let statusTimer
 let qrTimer
 let qrRequestPending = false
 const notifiedVerificationTasks = new Set()
@@ -117,21 +116,6 @@ async function enterWorkspace() {
   browserMonitorVisible.value = false
   phase.value = 'workspace'
   await loadWorkspace()
-}
-
-async function refreshLoginStatus() {
-  try {
-    login.value = await request('/api/session/status')
-    if (login.value.status === 'LOGGED_IN') {
-      await enterWorkspace()
-      return
-    }
-    phase.value = 'login'
-  } catch (error) {
-    phase.value = 'login'
-    login.value = { status: 'LOGIN_REQUIRED', detail: error.message }
-    notifyRiskVerification(error.message)
-  }
 }
 
 function notifyRiskVerification(detail) {
@@ -178,11 +162,8 @@ async function refreshQr() {
   qrRequestPending = true
   try {
     const data = await request('/api/session/qr')
-    if (data.status === 'BUSY') {
-      login.value = { status: data.status, detail: data.detail }
-      return
-    }
     login.value = { status: data.status, detail: data.detail }
+    notifyRiskVerification(data.detail)
     if (data.status === 'LOGGED_IN') {
       // 按需模式下，二维码接口返回成功时浏览器可能已关闭，不要重新启动它验证一次。
       await enterWorkspace()
@@ -204,9 +185,7 @@ function startLoginPolling() {
 }
 
 function stopLoginPolling() {
-  window.clearInterval(statusTimer)
   window.clearInterval(qrTimer)
-  statusTimer = undefined
   qrTimer = undefined
 }
 
@@ -532,12 +511,10 @@ function taskType(status) {
   return ({ COMPLETED: 'success', PARTIAL_FAILED: 'warning', FAILED: 'danger', RUNNING: 'primary', WAITING_FOR_LOGIN: 'warning', WAITING_FOR_VERIFICATION: 'danger', CANCELLED: 'info' })[status] || 'info'
 }
 
-onMounted(async () => {
-  await refreshLoginStatus()
-  if (phase.value === 'login') {
-    startLoginPolling()
-    await loadRuntimeSettings().catch(error => ElMessage.error(error.message))
-  }
+onMounted(() => {
+  // 二维码接口也能确认已有登录。监控配置独立加载，不等待 Chromium 启动。
+  loadRuntimeSettings().catch(error => ElMessage.error(error.message))
+  startLoginPolling()
 })
 
 onBeforeUnmount(() => {
@@ -547,12 +524,7 @@ onBeforeUnmount(() => {
 
 <template>
   <main class="app-shell">
-    <section v-if="phase === 'booting'" class="loading-screen">
-      <el-icon class="spinner"><Loading /></el-icon>
-      <p>正在连接续火花服务…</p>
-    </section>
-
-    <section v-else-if="phase === 'login'" class="login-workspace">
+    <section v-if="phase === 'login'" class="login-workspace">
       <div class="login-copy">
         <div class="brand-mark"><ChatDotRound /></div>
         <p class="eyebrow">抖音好友自动续火花</p>
