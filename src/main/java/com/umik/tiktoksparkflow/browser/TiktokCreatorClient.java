@@ -31,6 +31,7 @@ public final class TiktokCreatorClient {
     private static final String CHAT_URL =
             "https://creator.douyin.com/creator-micro/data/following/chat";
     private final ChatDom dom;
+    private boolean openedChatForAuthentication;
     private String selectedTarget;
     private static final String FRIEND_LIST_LOADING_SELECTOR =
             "#sub-app div[class*='semi-spin']";
@@ -71,6 +72,7 @@ public final class TiktokCreatorClient {
     }
 
     public boolean checkAuthentication() {
+        openedChatForAuthentication = false;
         requireNoRiskVerification();
         if (loginPromptVisible()) return false;
         if (workspaceVisible()) {
@@ -78,8 +80,9 @@ public final class TiktokCreatorClient {
         }
         if (!page.url().startsWith(CHAT_URL)) {
             navigateToChat();
+            openedChatForAuthentication = true;
         }
-        return waitForWorkspace(properties.getAuthenticationCheckTimeout(), false);
+        return waitForWorkspace(properties.getAuthenticationCheckTimeout());
     }
 
     public void requireAuthentication() {
@@ -97,23 +100,18 @@ public final class TiktokCreatorClient {
         }
     }
 
-    public boolean waitForManualRiskVerification() {
-        long deadline = System.nanoTime() + properties.getLoginTimeout().toNanos();
-        while (System.nanoTime() < deadline) {
-            if (!riskVerificationVisible() && checkAuthentication()) {
-                return true;
+    /** 只探测一次，等待期间让二维码读取也能使用同一浏览器。 */
+    public boolean checkInteractiveLogin(boolean revisitChat) {
+        if (loginPromptVisible()) return false;
+        if (workspaceVisible()) return true;
+        if (revisitChat && !page.url().startsWith(CHAT_URL)) {
+            try {
+                navigateToChat();
+            } catch (RuntimeException ignored) {
+                // 登录跳转可能中断导航，下次检查沿用当前页面。
             }
-            page.waitForTimeout(1000);
         }
         return false;
-    }
-
-    public boolean waitForInteractiveLogin() {
-        if (!workspaceVisible() && !page.url().startsWith(CHAT_URL)) {
-            navigateToChat();
-        }
-        System.out.println("正在等待扫码登录，成功后会保存当前浏览器资料");
-        return waitForWorkspace(properties.getLoginTimeout(), true);
     }
 
     private boolean loginPromptVisible() {
@@ -265,28 +263,23 @@ public final class TiktokCreatorClient {
         return "";
     }
 
-    private boolean waitForWorkspace(Duration timeout, boolean revisitChat) {
-        long deadline = System.nanoTime() + timeout.toNanos();
-        long nextReloadAt = 0;
-        while (System.nanoTime() < deadline) {
-            boolean inLoginFlow = loginPromptVisible();
-            if (inLoginFlow && !revisitChat) return false;
-            if (!inLoginFlow && workspaceVisible()) {
-                return true;
+    private boolean waitForWorkspace(Duration timeout) {
+        long start = System.nanoTime();
+        long deadline = start + timeout.toNanos();
+        do {
+            requireNoRiskVerification();
+            if (loginPromptVisible()) {
+                log.info("检测到扫码登录页面，等待 {} ms", Duration.ofNanos(System.nanoTime() - start).toMillis());
+                return false;
             }
-            long now = System.nanoTime();
-            if (revisitChat && !inLoginFlow && now >= nextReloadAt) {
-                try {
-                    navigateToChat();
-                } catch (RuntimeException ignored) {
-                    // 登录完成时页面可能正在跳转，下一轮继续尝试。
-                }
-                //登录页面刷新时间
-                nextReloadAt = now + Duration.ofSeconds(15).toNanos();
-            }
-            page.waitForTimeout(1000);
-        }
-        return false;
+            if (workspaceVisible()) return true;
+            if (System.nanoTime() >= deadline) break;
+            page.waitForTimeout(500);
+        } while (true);
+        // 页面加载慢、网络错误和会话列表改版都不能直接推断为登录失效。
+        log.warn("私信工作区未就绪，超时 {} ms，位于私信页={}，{}",
+                timeout.toMillis(), page.url().startsWith(CHAT_URL), dom.diagnostics());
+        throw new IllegalStateException("私信页面加载超时，未检测到扫码提示，无法确认登录状态。请查看浏览器监控后重试");
     }
 
     private boolean workspaceVisible() {
@@ -424,7 +417,9 @@ public final class TiktokCreatorClient {
             java.util.Map<String, ConversationType> conversationTypes
     ) {
         // 默认列表可能混合好友和群聊，只有明确进入好友标签才标记为好友。
-        navigateToChat();
+        // 按需启动时登录检查已经打开并确认私信页，避免立即刷新第二次。
+        if (!openedChatForAuthentication || !page.url().startsWith(CHAT_URL)) navigateToChat();
+        openedChatForAuthentication = false;
         ConversationType source = openConversationTab(ConversationType.FRIEND.tabText());
         if (!waitForConversationListReady(Duration.ofSeconds(60))) {
             throw new IllegalStateException("“朋友私信”在 60 秒内没有加载完成" + dom.diagnostics());

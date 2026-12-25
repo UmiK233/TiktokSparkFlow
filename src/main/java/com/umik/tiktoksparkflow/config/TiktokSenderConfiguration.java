@@ -17,7 +17,7 @@ public class TiktokSenderConfiguration {
     private Duration defaultTimeout = Duration.ofSeconds(30);
     private Duration navigationTimeout = Duration.ofMinutes(2);
     private Duration loginTimeout = Duration.ofMinutes(5);
-    private Duration authenticationCheckTimeout = Duration.ofSeconds(10);
+    private Duration authenticationCheckTimeout = Duration.ofSeconds(30);
     private Duration friendScanTimeout = Duration.ofMinutes(3);
     private Duration bulkSendInterval = Duration.ofSeconds(1);
 

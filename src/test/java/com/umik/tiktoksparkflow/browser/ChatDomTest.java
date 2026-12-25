@@ -22,6 +22,29 @@ import static org.mockito.Mockito.*;
 @EnabledIfSystemProperty(named = "chat.dom.test", matches = "true")
 class ChatDomTest {
     @Test
+    void slowWorkspaceIsNotMistakenForExpiredLogin() {
+        try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
+            var page = browser.newPage();
+            page.route("**/*", route -> route.fulfill(new Route.FulfillOptions()
+                    .setContentType("text/html; charset=utf-8").setBody("""
+                            <main>正在加载</main>
+                            <script>setTimeout(() => document.querySelector('main').innerHTML =
+                              '<button role="tab">朋友私信</button><div class="sessionItem"><img><span class="displayName">测试好友甲</span></div>', 11000)</script>
+                            """)));
+            var config = new TiktokSenderConfiguration();
+            var client = new TiktokCreatorClient(page, config, new SendReceiptParser());
+            assertTrue(client.checkAuthentication());
+            page.evaluate("window.syncPage = true");
+            assertEquals(java.util.List.of("测试好友甲"), client.listFriends());
+            assertEquals(true, page.evaluate("window.syncPage"));
+            page.setContent("<main>加载失败</main>");
+            config.setAuthenticationCheckTimeout(java.time.Duration.ofMillis(100));
+            var error = assertThrows(IllegalStateException.class, client::requireAuthentication);
+            assertTrue(error.getMessage().contains("加载超时"));
+        }
+    }
+
+    @Test
     void pollingKeepsRedirectedLoginPageUntilWorkspaceAppears() {
         try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
             var page = browser.newPage();

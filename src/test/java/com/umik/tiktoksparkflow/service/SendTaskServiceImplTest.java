@@ -35,6 +35,50 @@ import static org.mockito.Mockito.when;
 
 class SendTaskServiceImplTest {
     @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "chat.dom.test", matches = "true")
+    void qrCanBeReadWhileTaskIsWaitingForLogin(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
+            throws Exception {
+        var config = new TiktokSenderConfiguration();
+        config.setProfileDir(dir.toString());
+        var settings = mock(com.umik.tiktoksparkflow.entity.RuntimeSettingsEntity.class);
+        when(settings.headless()).thenReturn(true);
+        when(settings.openBrowserOnlyForTasks()).thenReturn(true);
+        var mapper = mock(com.umik.tiktoksparkflow.mapper.RuntimeSettingsMapper.class);
+        when(mapper.load()).thenReturn(java.util.Optional.of(settings));
+        var runtime = new BrowserRuntime(config, mapper);
+        var selection = mock(FriendSelectionMapper.class);
+        when(selection.load()).thenReturn(new FriendSelectionEntity(List.of("测试好友甲")));
+        var tasks = service(runtime, selection, mock(SendTaskMapper.class), mock(SendHistoryMapper.class),
+                mock(RuntimeSettingsService.class));
+        try (var lease = runtime.retainForTask()) {
+            runtime.execute(page -> {
+                page.route("**/*", route -> route.abort());
+                page.setContent("<div class='login-img-code-wrapper'><canvas width='150' height='150'></canvas></div>");
+                return null;
+            });
+            var task = tasks.create(new BulkSendCommand("", false));
+            for (int i = 0; i < 100 && tasks.get(task.taskId()).status() != SendTaskStatus.WAITING_FOR_LOGIN; i++) {
+                Thread.sleep(50);
+            }
+            assertEquals(SendTaskStatus.WAITING_FOR_LOGIN, tasks.get(task.taskId()).status());
+            Thread.sleep(200);
+            var read = java.util.concurrent.CompletableFuture.supplyAsync(() -> runtime.executeForLogin(page -> {
+                var qr = new com.umik.tiktoksparkflow.browser.TiktokCreatorClient(
+                        page, config, new SendReceiptParser()).captureLoginQr();
+                page.setContent("<button role='tab'>朋友私信</button>"
+                        + "<div class='sessionItem'><img><span class='displayName'>测试好友甲</span></div>");
+                return qr;
+            }));
+            assertEquals(false, read.get(4, java.util.concurrent.TimeUnit.SECONDS).imageData().isBlank());
+            runtime.releaseLoginSession();
+            assertEquals(SendTaskStatus.COMPLETED, awaitTerminal(tasks, task.taskId(), 10).status());
+        } finally {
+            tasks.destroy();
+            runtime.destroy();
+        }
+    }
+
+    @Test
     void skipsFriendsAlreadySentTodayWithoutOpeningBrowser() {
         BrowserRuntime browserRuntime = mock(BrowserRuntime.class);
         FriendSelectionMapper selectionMapper = mock(FriendSelectionMapper.class);

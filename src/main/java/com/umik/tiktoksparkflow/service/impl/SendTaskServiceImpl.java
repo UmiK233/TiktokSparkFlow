@@ -285,7 +285,7 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
             return executeTarget(state, target);
         } catch (RiskVerificationRequiredException error) {
             markWaitingForVerification(state);
-            if (!waitForRiskVerification()) {
+            if (!waitForLogin()) {
                 throw new RiskVerificationRequiredException(
                         "身份验证未在 " + configuration.getLoginTimeout().toMinutes() + " 分钟内完成");
             }
@@ -339,17 +339,25 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
     }
 
     private boolean waitForLogin() {
-        try (SingleUserProfileGuard.Lease ignored =
-                     profileGuard.acquire(Duration.ofMinutes(1))) {
-            return browserRuntime.execute(page -> new TiktokCreatorClient(
-                    page, configuration, receiptParser).waitForInteractiveLogin());
-        }
-    }
-
-    private boolean waitForRiskVerification() {
+        // 任务会话保留 Chromium，资料锁阻止其他发送。只在探测页面时占用浏览器线程，
+        // 让登录页的 executeForLogin 能在两次探测之间读取同一个页面的二维码。
         try (SingleUserProfileGuard.Lease ignored = profileGuard.acquire(Duration.ofMinutes(1))) {
-            return browserRuntime.execute(page -> new TiktokCreatorClient(
-                    page, configuration, receiptParser).waitForManualRiskVerification());
+            long deadline = System.nanoTime() + configuration.getLoginTimeout().toNanos();
+            long nextVisit = System.nanoTime();
+            while (System.nanoTime() < deadline) {
+                boolean revisit = System.nanoTime() >= nextVisit;
+                if (revisit) nextVisit = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+                boolean ready = browserRuntime.execute(page -> new TiktokCreatorClient(
+                        page, configuration, receiptParser).checkInteractiveLogin(revisit));
+                if (ready) return true;
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return false;
+                }
+            }
+            return false;
         }
     }
 

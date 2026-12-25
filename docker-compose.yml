@@ -2,6 +2,12 @@ services:
   backend:
     build: ./
     container_name: tiktok-backend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "-T", "2", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 4s
+      retries: 10
+      start_period: 20s
     volumes:
       - ./data:/TiktokSparkFlow/data
       - ./logs:/TiktokSparkFlow/logs
@@ -18,4 +24,5 @@ services:
       - "80:80"
     # 将本地的Nginx配置挂载到容器的Nginx配置中,不然还得进容器内修改配置文件
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
