@@ -18,13 +18,16 @@ public class SendReceiptParser {
     private static final Set<String> REJECT_DECISIONS = Set.of(
             "KICK", "REJECT", "REJECTED", "DENY", "DENIED",
             "BLOCK", "BLOCKED", "FAIL", "FAILED");
+    private static final Pattern EXPLICIT_ERROR = Pattern.compile(
+            "\"success\"\\s*:\\s*false\\b|\"status_code\"\\s*:\\s*\"?(-?[1-9]\\d*)",
+            Pattern.CASE_INSENSITIVE);
 
     public SendReceiptVO parse(Response response) {
         String body;
         try {
             body = new String(response.body(), StandardCharsets.UTF_8);
         } catch (RuntimeException error) {
-            body = "";
+            throw new IllegalStateException("无法读取抖音发送回执，未写入成功记录", error);
         }
         String decision = "";
         Matcher matcher = DECISION_PATTERN.matcher(body);
@@ -32,7 +35,12 @@ public class SendReceiptParser {
             decision = matcher.group(1).trim().toUpperCase(Locale.ROOT);
         }
         boolean transportOk = response.status() >= 200 && response.status() < 300;
-        boolean accepted = transportOk && !REJECT_DECISIONS.contains(decision);
+        Matcher failure = EXPLICIT_ERROR.matcher(body);
+        boolean explicitFailure = failure.find();
+        if (explicitFailure && !REJECT_DECISIONS.contains(decision)) {
+            decision = failure.group(1) == null ? "success=false" : "status_code=" + failure.group(1);
+        }
+        boolean accepted = transportOk && !REJECT_DECISIONS.contains(decision) && !explicitFailure;
         return new SendReceiptVO(response.status(), decision, accepted, body.length(),
                 response.headerValue("x-tt-logid"));
     }

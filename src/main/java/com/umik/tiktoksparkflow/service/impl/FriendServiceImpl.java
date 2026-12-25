@@ -11,8 +11,8 @@ import com.umik.tiktoksparkflow.entity.FriendSelectionEntity;
 import com.umik.tiktoksparkflow.mapper.FriendListMapper;
 import com.umik.tiktoksparkflow.mapper.FriendSelectionMapper;
 import com.umik.tiktoksparkflow.service.FriendService;
-import com.umik.tiktoksparkflow.utils.SendReceiptParser;
 import com.umik.tiktoksparkflow.utils.Gmt8Time;
+import com.umik.tiktoksparkflow.utils.SendReceiptParser;
 import com.umik.tiktoksparkflow.vo.FriendListVO;
 import com.umik.tiktoksparkflow.vo.FriendSelectionVO;
 import org.springframework.stereotype.Service;
@@ -54,7 +54,7 @@ public class FriendServiceImpl implements FriendService {
         try (SingleUserProfileGuard.Lease ignored = profileGuard.acquire()) {
             friends = browserRuntime.execute(page -> {
                 TiktokCreatorClient creator = new TiktokCreatorClient(
-                        page, configuration, receiptParser);
+                        page, configuration, receiptParser, friendListMapper.load().friends());
                 creator.requireAuthentication();
                 return creator.listFriendsWithAvatars();
             });

@@ -1,0 +1,11 @@
+# Local Docker Desktop deployment. Keep Chromium's Linux profile off the Windows bind mount.
+services:
+  backend:
+    volumes:
+      - chromium-linux:/TiktokSparkFlow/data/single-user-profile
+  frontend:
+    ports: !override
+      - "127.0.0.1:80:80"
+
+volumes:
+  chromium-linux:

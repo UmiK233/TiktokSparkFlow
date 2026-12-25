@@ -1,154 +1,210 @@
 # Tiktok Spark Flow
 
-一个用于管理抖音好友“续火花”的本地化工具。它通过 Playwright 驱动浏览器完成扫码登录、好友同步与消息发送，并提供 Vue 管理界面、任务记录和定时执行能力。
+单用户抖音「续火花」管理工具。通过 Playwright 操作抖音创作者中心，支持扫码登录、同步会话、维护好友名单、发送文字或原生大火花、每日定时执行和失败重试。
 
-> 本项目仅供个人学习与自动化辅助使用。请遵守抖音平台规则，避免高频或骚扰性操作；使用本项目所产生的风险由使用者自行承担。
+**生产环境使用 Docker Compose 部署，本地开发用于调试代码和页面操作。** 容器内通过 noVNC 查看和操作浏览器，本地开发通常直接查看 Chromium 窗口。
 
-## 功能
+> [!WARNING]
+> 项目未实现后端接口鉴权，也未设置 VNC 密码。标准 Compose 配置将管理页发布到宿主机所有网络接口的 80 端口，管理页可访问 API 和远程桌面。请限制在可信网络内使用，勿直接暴露到公网。仅在本机访问时，建议使用[本机限定部署](#本机限定部署)。
 
-- 扫码登录抖音并在本地持久化浏览器会话
-- 同步好友列表，维护需要续火花的好友名单
-- 向单个好友发送消息，或创建面向已选名单的批量发送任务
-- 查看任务状态、失败重试和当日发送记录
-- 配置每日定时任务、发送内容、重复发送策略与浏览器模式
-- 在 Web 界面中查看并操作容器内浏览器画面（noVNC）
+> [!IMPORTANT]
+> 首次生成配置时，**每日自动任务和真实发送均已开启**，默认在北京时间 `00:01` 发送普通文字 `🔥`，当天不重复发送。已有部署沿用保存的配置。首次登录后，请先核对「运行配置」，再保存续火花名单。
 
-## 技术栈
+本项目仅供个人学习与自动化辅助使用。请遵守抖音平台规则，避免高频或骚扰性操作。使用本项目所产生的风险由使用者自行承担。
 
-- 后端：Java 17、Spring Boot、Playwright
-- 前端：Vue 3、Vite、Element Plus
-- 部署：Docker Compose、Nginx、Xvfb、noVNC
+## Docker Compose 部署
 
-## 注意
->本项目未设置VNC密码和实现后端接口鉴权，如有暴露5900端/8080端口到本地的需求，请避免暴露到公网被恶意访问。
+### 1. 构建后端 JAR
 
-## 快速开始（Docker，推荐）
+准备 JDK 17、Docker 和 Docker Compose。仓库包含 Maven Wrapper，无需单独安装 Maven。首次构建需要联网下载依赖和镜像。前端由 Docker 构建，部署机无需安装 Node.js。
 
-### 前置条件
+在项目根目录执行对应平台的命令。
 
-- Docker（含 Docker Compose）
-- Java 17 和 Maven 可用（用于先构建后端 JAR）
+**Linux / macOS**
 
-### 启动
+```bash
+./mvnw clean package -DskipTests
+```
 
-在项目根目录依次执行(仅首次构建, 后续不需要重复构建)：  
-Windows：
+**Windows PowerShell**
+
 ```powershell
 .\mvnw.cmd clean package -DskipTests
 ```
 
-Linux / macOS：
+[Dockerfile](Dockerfile) 直接复制 `target/*.jar`，并在构建镜像时单独准备 Linux x64 的 Playwright 驱动。**首次部署或修改后端源码、资源、依赖后都要重新打包**。仅执行 `docker compose up --build` 不会重新编译 Java 代码。发布包不启用 `local-playwright`。
+
+### 2. 选择一种部署方式
+
+#### 标准部署
+
+适用于已限制网络访问的生产服务器。默认挂载项目目录下的 `data/` 和 `logs/`。
 
 ```bash
-./mvnw clean package -DskipTests
-```
-构建生成 Jar 包后 每次部署仅需执行如下命令:
-```aiignore
 docker compose up -d --build
+docker compose ps
 ```
 
-启动完成后访问：
+在宿主机访问 [http://localhost](http://localhost)。从可信内网访问时，将 `localhost` 换成服务器地址。
 
-| 地址             | 用途         |
-| ---------------- | ------------ |
-| http://localhost | Web 管理界面 |
+#### 本机限定部署
 
-首次使用时，在管理界面扫描二维码登录；随后同步好友、勾选续火花名单，并按需创建发送任务或设置每日计划。
-
-查看服务日志：
+在 Windows 上使用 Docker Desktop 验证生产镜像时，推荐使用 [docker-compose.local.yml](docker-compose.local.yml)。需要支持 `!override` 的 Docker Compose 版本。
 
 ```bash
-docker compose logs -f
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.local.yml ps
 ```
 
-停止服务：
+访问 [http://127.0.0.1](http://127.0.0.1)。此方式只监听本机 80 端口。Linux Chromium 使用独立的 `chromium-linux` 命名卷，首次使用需重新扫码。好友名单、任务、发送历史、运行配置和日志仍使用宿主机目录。
 
-```bash
-docker compose down
-```
-<br>
+**两种方式选择其一。** 后续查看日志、更新和停止服务时沿用相同的 Compose 文件组合。不要同时运行读写同一份数据的本地 Java 后端和容器后端，以免争用浏览器资料或重复执行每日任务。
 
-## 使用流程
+### 3. 验证与更新
 
-1. 打开 Web 界面，使用抖音 App 扫码登录。
-2. 在“好友管理”中同步好友列表并保存续火花名单。
-3. 需要立即执行时，创建批量发送任务，或对单个好友单独发送。
-4. 在“任务中心”和“发送历史”中核对执行结果。
-5. 如需自动执行，在“运行配置”中启用每日任务、设置时间和消息内容。
+以下命令用于标准部署。本机限定部署请将命令中的 `docker compose` 替换为 `docker compose -f docker-compose.yml -f docker-compose.local.yml`。
 
-默认使用 **有头浏览器模式**，可在“浏览器监控”中观察扫码和操作过程。切换到无头模式会关闭当前浏览器会话，通常需要重新扫码登录。
+| 操作 | 命令 |
+| --- | --- |
+| 查看服务状态 | `docker compose ps` |
+| 跟踪前后端日志 | `docker compose logs -f backend frontend` |
+| 更新后端（先重新打包 JAR） | `docker compose up -d --build backend` |
+| 仅更新前端 | `docker compose up -d --build --no-deps frontend` |
+| 重新创建后端容器 | `docker compose up -d --build --force-recreate backend` |
+| 停止并移除容器 | `docker compose down` |
 
-<br>
+打开管理页，确认能显示登录二维码或进入好友管理。容器已启动并不代表抖音已登录。需要查看容器内的浏览器时，按[浏览器与监控](#浏览器与监控)配置。
 
-## 常见问题
+## 首次使用
 
-### Docker 构建时找不到 JAR
+1. **扫码登录**。用抖音 App 扫描管理页的二维码。登录状态保存在 Chromium 用户资料中。
+2. **核对运行配置**。先关闭「启用每日自动任务」，选择「仅选择好友」并保存，便于先检查流程。
+3. **保存名单**。在「好友管理」中点击「同步好友」，核对昵称和会话类型，勾选目标后点击「保存名单」。再次打开页面会优先读取本地缓存。
+4. **检查单个会话**。点击「单独发送」，选择消息类型后点「仅检查会话」。原生大火花会额外检查表情能否唯一定位和点击，不会发送。
+5. **检查整份名单**。在「运行配置」中点击「立即测试」，确认弹窗显示「开始检查」。在「任务中心」核对进度和失败项。
+6. **启用正式任务**。确认消息内容、执行时间和重复发送策略，切换到「真实发送」，启用每日自动任务并保存。
 
-Dockerfile 会复制 `target/*.jar`，如无构建的jar请先执行 `./mvnw clean package -DskipTests`（Windows 使用 `./mvnw.cmd`），再运行 `docker compose up --build`。
+## 发送与任务
 
-### 浏览器无法启动或提示 Profile 被占用
+### 哪些按钮会发送消息
 
-请确认没有其他本地进程或容器正在使用同一个 `data/single-user-profile/`。停止旧进程后重试；应用会尝试清理部分遗留的 Chromium 临时锁。
-**推荐使用`docker compose up -d --build --force-recreate backend`对后端进行重置**  
+| 入口 | 作用 |
+| --- | --- |
+| 单独发送 → 仅检查会话 | 检查所选会话，不发送消息 |
+| 单独发送 → 确认发送 | 向当前好友真实发送，受当天去重规则约束 |
+| 好友管理 → 一键发送给已选好友 | 确认后创建**真实发送**任务，使用后端已保存的名单。即使运行配置为「仅选择好友」也会发送，请先保存名单并核对消息 |
+| 运行配置 → 立即测试 | 使用已保存的名单、消息和发送模式立刻执行一次。每日开关关闭时也能测试，不改变定时时间或开关 |
+| 每日自动任务 | 按保存的时间和发送模式执行。选择「仅选择好友」时只定位会话 |
+| 任务中心 → 重试失败好友 | 对原任务中的失败项创建新任务，沿用原消息和发送模式。重试前请确认这些好友是否已经通过其他任务补发 |
 
-<br>
+### 消息类型
+
+- **文字**支持最多 100 个字符。直接输入 `🔥`  会按普通文字发送。
+- **🔥 原生大火花**通过笑脸按钮打开表情面板，直接点击「续火花」发送，不附加文字，也不按 Enter。找不到唯一匹配项时停止发送。内部使用保留值 `【抖音原生大火花】` 表示这种消息。
+- 单发在「单独发送」弹窗选择类型。批量和每日任务在「运行配置 → 群发和自动发送消息」选择并保存。
+
+### 调度、重试与历史
+
+- 每日任务使用 **GMT+8**，每 15 秒检查一次。同一后端进程在设定分钟内只触发一次。如果已有任务排队、运行或等待登录与验证，本次自动触发会跳过。错过计划分钟不会自动补跑。
+- 关闭「允许当天重复发送」后，同一昵称当天已有成功记录就会跳过。开启后，每次成功均单独记录。「立即测试」如果真实发送成功，也会影响当天后续任务。
+- 批量和每日任务首轮结束后，对可重试的明确失败项**立即补发一次**。仍失败则等 **10 秒**再补发一次。每个任务最多补发两轮，已成功的好友不参与。单独发送不走这套自动补发流程。
+- 当前自动补发范围为 HTTP 200 回执中的 `status_code=8610`、`success=false`、`FAIL` 或 `FAILED`。找不到好友、回执超时或需要人工身份验证时，不会据此自动补发。超时后请先核对聊天记录。
+- 「任务中心」记录处理结果。仅选择好友的任务也可能显示完成。「发送历史」只记录程序根据抖音发送接口回执判定为已接受的请求，不等待聊天气泡，也不代表对方已收到或已读。
+- 登录失效时，可通过「运行配置」设置提醒邮箱和 SMTP，并点击「发送测试邮件」验证。一次失效期间只提醒一次，重新登录后恢复提醒。
+
+## 浏览器与监控
+
+浏览器是否显示窗口、操作结束后是否关闭浏览器，由两个独立的配置控制。
+
+| 配置 | 行为 |
+| --- | --- |
+| 有头运行 | 默认模式。容器内的 Chromium 窗口显示在 Xvfb 虚拟桌面上，本地开发时显示在本机桌面 |
+| 无头运行 | Chromium 不创建可见窗口，noVNC 无法显示浏览器画面。切换模式会重建会话，可能需要重新扫码 |
+| 常驻浏览器 | 默认保持浏览器会话。「浏览器监控」页保留入口，仅显示提示 |
+| 仅执行任务时打开 | 扫码、登录检查、同步和发送按需启动 Chromium。批量任务期间复用会话，任务完成且没有扫码会话时关闭浏览器 |
+
+**要在 Docker 管理页操作浏览器，请选择「有头运行」和「仅执行任务时打开」，保存后进入「浏览器监控」。** 可打开悬浮窗，切换到其他页面继续观察。noVNC 连接的是虚拟桌面，单独打开监控页不会启动 Chromium。空闲时可能只看到桌面，扫码或执行任务时才会出现浏览器窗口。
+
+[容器启动脚本](start.sh) 启动 Xvfb、x11vnc、websockify 和 Spring Boot。[Nginx](frontend/nginxconf/default.conf) 统一提供管理页和代理服务，无需单独对外发布下列内部端口。
+
+| 访问路径 | 服务 |
+| --- | --- |
+| `/` | Vue 3 + Element Plus 管理页 |
+| `/api/` | Spring Boot 后端，容器端口 `8080` |
+| `/novnc/` | noVNC 页面及 WebSocket 连接，容器端口 `6080`，转发到 x11vnc 的 `5900` |
+
+## 数据与备份
+
+| 默认路径 | 内容 |
+| --- | --- |
+| `data/single-user-profile/` | Chromium 用户资料、登录状态和 Cookie。本机限定部署使用独立命名卷 |
+| `data/friends.json` | 好友和会话缓存 |
+| `data/friend-selection.json` | 已保存的续火花名单 |
+| `data/send-tasks/` | 任务进度、结果及待重试信息 |
+| `data/send-history/` | 发送历史 |
+| `data/runtime-settings.json` | 每日计划、消息、浏览器模式、重复发送策略和邮件配置 |
+| `logs/tiktok-sparkflow.log` | 后端日志 |
+
+静态配置见 [application.yaml](src/main/resources/application.yaml)，包括目录、超时和批量发送间隔。管理页保存的运行配置独立持久化，重新构建镜像不会重置它。
+
+后端启动时会恢复未完成的任务。在另一台机器上恢复数据前，请先确认任务状态和每日计划，避免两个实例重复执行。
+
+备份前先停止服务，再复制 `data/`。本机限定部署若需保留登录状态，还要单独备份 `chromium-linux` 卷，避免执行 `docker compose down -v`。退出登录会清理浏览器资料。不要提交或公开 Cookie、二维码、私信、SMTP 凭据和日志。
 
 ## 本地开发与测试
 
+本地开发用于调试 DOM 定位、Playwright 操作和前端交互。最终部署和 noVNC 验收请使用 Docker Compose。
+
 ### 后端
-为控制发布JAR的体积，项目默认不打包 Playwright 的完整 `driver bundle` ，Docker 构建时仅下载并使用当前平台所需的`driver`
-本地开发运行时请使用 `-Plocal-playwright` 启用完整 `driver bundle`，避免出现 driver 缺失错误 
-Windows 下运行请执行：
+
+使用 JDK 17，在项目根目录启用 `local-playwright`，加载本地运行所需的完整 Playwright 驱动包。
 
 ```powershell
+# Windows
 .\mvnw.cmd spring-boot:run -Plocal-playwright
 ```
 
-macOS / Linux 下运行请执行：
-
 ```bash
+# Linux / macOS
 ./mvnw spring-boot:run -Plocal-playwright
 ```
-若开发调试后修改本地代码，需要重新构建后端 JAR 包再进行 docker 部署以应用改变，执行如下命令:
-```bash
-./mvnw clean package -DskipTests
-```
-
-后端默认运行在 `http://localhost:8080`。
 
 ### 前端
 
-需要 Node.js（建议使用当前 LTS 版本）：
+另开终端，使用与项目 Vite 版本兼容的 Node.js LTS 和 npm。
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-打开 Vite 输出的地址（默认 `http://localhost:5173`）。开发服务器会将 `/api` 请求转发到 `http://localhost:8080`。
+访问 Vite 输出的地址，默认 [http://localhost:5173](http://localhost:5173)。[Vite 配置](frontend/vite.config.js) 将 `/api/` 转发到本机 `8080`，将 `/novnc/` 转发到本机 `6080`。直接启动 Java 和 Vite 不会启动 Xvfb、x11vnc 或 noVNC。本地调试建议使用有头 Chromium。
 
-### 浏览器画面查看方式
+### 验证改动
 
-- Docker 部署时，Playwright 运行在 Xvfb 虚拟显示器中；可通过 Web 界面的“浏览器监控”使用 noVNC 查看和操作画面。
-- 本地开发时，Playwright 会直接打开本机 Chromium 窗口；请直接查看该窗口。“浏览器监控”依赖 Docker 中的 noVNC 服务，本地 Vite 开发服务器不提供此功能。
+以下命令在项目根目录执行。Windows PowerShell 将 `./mvnw` 换为 `.\mvnw.cmd`。
 
-<br>
+```bash
+# 后端常规测试
+./mvnw test
 
-## 数据与配置
+# 启用独立 Chromium 测试，验证模拟聊天页面的定位与交互
+./mvnw -Plocal-playwright "-Dchat.dom.test=true" test
 
-运行期数据均保存在项目根目录的 `data/`，日志位于 `logs/`，并已被 Git 忽略：
+# 前端生产构建（先在 frontend 目录执行 npm ci）
+npm --prefix frontend run build
+```
 
-| 路径 | 内容 |
+模拟页面测试不代表抖音线上页面已验证。后端改动完成后重新打包发布 JAR，通过 Docker Compose 验证扫码、监控和「仅检查会话」。
+
+## 常见问题
+
+| 现象 | 排查方法 |
 | --- | --- |
-| `data/single-user-profile/` | Chromium 浏览器资料与登录状态 |
-| `data/friends.json` | 已同步的好友列表 |
-| `data/friend-selection.json` | 续火花名单 |
-| `data/send-tasks/` | 发送任务及状态 |
-| `data/send-history/` | 每日成功发送记录 |
-| `data/runtime-settings.json` | 页面保存的运行配置 |
-| `logs/tiktok-sparkflow.log` | 应用日志 |
-
-请勿提交、公开或与他人共享 `data/single-user-profile/`：其中可能包含登录 Cookie 和会话信息。退出登录会清理本地浏览器资料；如需完整重置，也可在**停止服务后**自行备份或移除 `data/` 目录。
-
-主要静态配置位于 [application.yaml](src/main/resources/application.yaml)，包括数据目录、超时时间、好友同步超时和批量发送间隔。应用默认使用 `GMT+8` 时区；每日任务每 15 秒检查一次，在设定分钟内只会触发一次。
+| 找不到 JAR，或部署后仍是旧逻辑 | 按上文重新构建后端 JAR，再构建后端镜像 |
+| 浏览器资料被占用 | 检查是否有本地 Java 进程或旧容器正在使用同一份 Profile。先停止冲突进程，再重新创建后端容器 |
+| 监控只有提示或空白桌面 | 检查「常驻浏览器」和「无头运行」开关，确认容器中有正在显示的 Chromium 窗口 |
+| `/novnc/` 返回 500 或 502 | 确认访问的是 Docker 管理页，检查前后端容器日志以及 websockify 是否已启动 |
+| 任务没有按时执行 | 核对 GMT+8 时间、每日开关、已保存名单、同日发送记录，以及当时是否有未完成任务 |
+| HTTP 200 但仍显示失败 | 检查 `data/send-tasks/` 对应任务文件里的失败详情。HTTP 状态只说明请求层结果，不能单独证明发送成功 |

@@ -19,7 +19,6 @@ public class TiktokSenderConfiguration {
     private Duration loginTimeout = Duration.ofMinutes(5);
     private Duration authenticationCheckTimeout = Duration.ofSeconds(10);
     private Duration friendScanTimeout = Duration.ofMinutes(3);
-    private Duration visibleConfirmationTimeout = Duration.ofSeconds(10);
     private Duration bulkSendInterval = Duration.ofSeconds(1);
 
     public Path profilePath() {
@@ -70,8 +69,6 @@ public class TiktokSenderConfiguration {
     public void setAuthenticationCheckTimeout(Duration authenticationCheckTimeout) { this.authenticationCheckTimeout = authenticationCheckTimeout; }
     public Duration getFriendScanTimeout() { return friendScanTimeout; }
     public void setFriendScanTimeout(Duration friendScanTimeout) { this.friendScanTimeout = friendScanTimeout; }
-    public Duration getVisibleConfirmationTimeout() { return visibleConfirmationTimeout; }
-    public void setVisibleConfirmationTimeout(Duration visibleConfirmationTimeout) { this.visibleConfirmationTimeout = visibleConfirmationTimeout; }
     public Duration getBulkSendInterval() { return bulkSendInterval; }
     public void setBulkSendInterval(Duration bulkSendInterval) { this.bulkSendInterval = bulkSendInterval; }
 }

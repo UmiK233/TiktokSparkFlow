@@ -65,11 +65,7 @@ public class SendHistoryMapper {
     public synchronized void record(SendHistoryRecordEntity record) {
         LocalDate date = LocalDate.parse(record.sentAt().substring(0, 10));
         List<SendHistoryRecordEntity> records = new ArrayList<>(records(date));
-        boolean exists = records.stream().anyMatch(existing ->
-                existing.targetNickname().equals(record.targetNickname()));
-        if (exists) {
-            return;
-        }
+        // 是否允许重复发送由发送前的策略判断。每次实际按下 Enter 都保留一条记录。
         records.add(record);
         save(new SendHistoryDayEntity(date.toString(), records));
     }

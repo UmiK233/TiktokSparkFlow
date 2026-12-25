@@ -15,6 +15,15 @@ class SendReceiptParserTest {
     private final SendReceiptParser parser = new SendReceiptParser();
 
     @Test
+    void rejectsExplicitFailureWithSuccessfulTransport() {
+        assertFalse(parser.parse(response(200, "{\"success\":false}")).accepted());
+        var rejected = parser.parse(response(200, "{\"status_code\":1001}"));
+        assertFalse(rejected.accepted());
+        org.junit.jupiter.api.Assertions.assertEquals("status_code=1001", rejected.decision());
+        assertTrue(parser.parse(response(200, "{\"status_code\":0}")).accepted());
+    }
+
+    @Test
     void rejectsKickEvenWhenHttpStatusIs200() {
         SendReceiptVO receipt = parser.parse(response(200, "{\"decision\":\"KICK\"}"));
         assertFalse(receipt.accepted());

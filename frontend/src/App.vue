@@ -1,5 +1,6 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import MessageEditor from './MessageEditor.vue'
 import {
   ChatDotRound,
   CircleCheckFilled,
@@ -33,6 +34,7 @@ const sendingAll = ref(false)
 const tasks = ref([])
 const history = ref({ date: '', records: [] })
 const individualDialogVisible = ref(false)
+const individualAction = ref('')
 const browserMonitorVisible = ref(false)
 const floatingMonitorVisible = ref(false)
 const loggingOut = ref(false)
@@ -57,7 +59,18 @@ const runtimeSettings = ref({
   loginExpiryEmailSubject: 'TiktokSparkFlow：抖音登录已失效',
   loginExpiryEmailContent: '自动任务检测到抖音登录已失效。为避免自动续火花失效，请尽快打开 TiktokSparkFlow 进行登录。',
 })
-const savedHeadlessMode = ref(false)
+const savedHeadlessMode = ref(null)
+const savedOnDemand = ref(null)
+const canMonitor = computed(() => savedOnDemand.value === true)
+const monitorHint = computed(() => savedOnDemand.value === null
+  ? '正在读取浏览器运行配置…'
+  : '当前为常驻浏览器模式，监控页不显示画面。')
+
+watch(savedOnDemand, enabled => {
+  if (enabled) return
+  browserMonitorVisible.value = false
+  floatingMonitorVisible.value = false
+})
 const savingRuntimeSettings = ref(false)
 const sendingTestEmail = ref(false)
 let statusTimer
@@ -118,10 +131,11 @@ async function refreshLoginStatus() {
 function notifyRiskVerification(detail) {
   if (!detail?.includes('身份验证') || verificationNoticeShown) return
   verificationNoticeShown = true
-  browserMonitorVisible.value = true
+  browserMonitorVisible.value = canMonitor.value && !floatingMonitorVisible.value
   ElNotification.error({
     title: '需要手动身份验证',
-    message: '抖音触发风控，请在已打开的浏览器实时画面中完成验证。',
+    message: canMonitor.value ? '请在浏览器实时画面中完成身份验证。'
+      : savedHeadlessMode.value ? '请切换到有头模式后完成身份验证。' : '请在运行 Playwright 的设备上打开 Chromium 窗口完成身份验证。',
     duration: 0,
   })
 }
@@ -292,18 +306,24 @@ function openIndividualSend(name) {
   individualDialogVisible.value = true
 }
 
-async function sendIndividually() {
-  if (!individualTarget.value || !individualMessage.value.trim()) return
+async function sendIndividually(sendMessage) {
+  if (individualAction.value || !individualTarget.value || (sendMessage && !individualMessage.value.trim())) return
   const target = individualTarget.value
+  individualAction.value = sendMessage ? 'send' : 'check'
   try {
     const result = await request('/api/messages/send', {
       method: 'POST',
       body: JSON.stringify({
         targetNickname: target,
         message: individualMessage.value.trim(),
-        sendMessage: true,
+        sendMessage,
       }),
     })
+    if (!sendMessage) {
+      if (result.success && !result.sent) ElMessage.success(result.detail)
+      else ElMessage.warning(result.detail || '检查未通过')
+      return
+    }
     individualDialogVisible.value = false
     if (result.sent) {
       ElMessage.success(`已成功发送给 ${target}`)
@@ -313,8 +333,79 @@ async function sendIndividually() {
     ElMessage.warning(result.detail || `未向 ${target} 发送消息`)
   } catch (error) {
     ElMessage.error(error.message)
+  } finally {
+    individualAction.value = ''
   }
 }
+
+const testingDaily = ref(false)
+
+async function testDailyTask() {
+  if (testingDaily.value) return
+  if (selectionDirty.value) return ElMessage.warning('请先保存续火花名单')
+  testingDaily.value = true
+  try {
+    const [saved, friends] = await Promise.all([
+      request('/api/runtime-settings'), request('/api/friends/local'),
+    ])
+    const count = friends.selectedFriends?.length
+    if (!count) return ElMessage.warning('请先保存续火花名单')
+    if (['message', 'sendMessage', 'allowRepeatedSend'].some(key => saved[key] !== runtimeSettings.value[key])) {
+      return ElMessage.warning('发送配置有改动，请先保存运行配置')
+    }
+    const { message, sendMessage } = saved
+    const repeat = saved.allowRepeatedSend ? '允许当天重复发送。' : '今天已成功发送的好友会跳过。'
+    const detail = sendMessage
+      ? `将向已保存名单中的 ${count} 个会话真实发送“${message}”。${repeat}`
+      : `将依次选择已保存名单中的 ${count} 个会话，不发送消息。`
+    await ElMessageBox.confirm(detail + '本次测试不会修改每日执行时间或开关。', '立即测试每日任务', {
+      confirmButtonText: sendMessage ? '确认真实发送' : '开始检查',
+      cancelButtonText: '取消', type: sendMessage ? 'warning' : 'info',
+    })
+    const current = await request('/api/send-tasks')
+    if (current.some(taskActive)) {
+      return ElMessage.warning('已有任务正在执行或等待处理，请稍后再试')
+    }
+    await request('/api/send-tasks', {
+      method: 'POST', body: JSON.stringify({ message, sendMessage }),
+    })
+    ElMessage.success('每日测试任务已创建')
+    await switchView('tasks')
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(error.message)
+  } finally {
+    testingDaily.value = false
+  }
+}
+
+const retryingTask = ref('')
+const taskActive = task => ['PENDING', 'RUNNING', 'WAITING_FOR_LOGIN', 'WAITING_FOR_VERIFICATION'].includes(task.status)
+
+async function retryFailed(task) {
+  if (retryingTask.value) return
+  retryingTask.value = task.taskId
+  try {
+    const action = task.sendMessage ? `重新发送“${task.message}”` : '重新检查会话'
+    await ElMessageBox.confirm(
+      `仅对该任务中失败的 ${task.failed} 位好友${action}。请先确认未通过其他任务补发。`,
+      '重试失败好友', { type: 'warning', confirmButtonText: '确认重试', cancelButtonText: '取消' },
+    )
+    await request(`/api/send-tasks/${encodeURIComponent(task.taskId)}/retry-failed`, { method: 'POST' })
+    ElMessage.success('已创建失败好友重试任务')
+    await loadTasks()
+  } catch (error) {
+    if (error !== 'cancel' && error !== 'close') ElMessage.error(error.message)
+  } finally {
+    retryingTask.value = ''
+  }
+}
+
+watch(() => phase.value === 'workspace' && activeView.value === 'tasks' && tasks.value.some(taskActive),
+  (running, _, onCleanup) => {
+    if (!running) return
+    const timer = window.setInterval(loadTasks, 3000)
+    onCleanup(() => window.clearInterval(timer))
+  })
 
 async function loadTasks() {
   try {
@@ -363,6 +454,7 @@ async function loadRuntimeSettings() {
       || '自动任务检测到抖音登录已失效。为避免自动续火花失效，请尽快打开 TiktokSparkFlow 进行登录。'
   }
   savedHeadlessMode.value = runtimeSettings.value.headless ?? false
+  savedOnDemand.value = runtimeSettings.value.openBrowserOnlyForTasks ?? false
 }
 
 async function saveRuntimeSettings() {
@@ -394,6 +486,7 @@ async function saveRuntimeSettings() {
       body: JSON.stringify({ ...runtimeSettings.value, message }),
     })
     savedHeadlessMode.value = runtimeSettings.value.headless ?? false
+    savedOnDemand.value = runtimeSettings.value.openBrowserOnlyForTasks ?? false
     ElMessage.success('运行配置已保存并立即生效')
     if (requiresRelogin) {
       qrImage.value = ''
@@ -409,6 +502,7 @@ async function saveRuntimeSettings() {
 }
 
 function conversationTypeLabel(name) {
+  if (conversationTypes.value[name] === 'DEFAULT') return '会话'
   return conversationTypes.value[name] === 'GROUP' ? '群聊' : '好友'
 }
 
@@ -434,7 +528,10 @@ function taskType(status) {
 
 onMounted(async () => {
   await refreshLoginStatus()
-  if (phase.value === 'login') startLoginPolling()
+  if (phase.value === 'login') {
+    startLoginPolling()
+    await loadRuntimeSettings().catch(error => ElMessage.error(error.message))
+  }
 })
 
 onBeforeUnmount(() => {
@@ -473,10 +570,10 @@ onBeforeUnmount(() => {
         <p>打开抖音 App，点击右上角扫一扫</p>
         <el-button plain :icon="Refresh" @click="refreshQr">刷新二维码</el-button>
       </div>
-      <div class="login-monitor-card">
+      <div v-if="savedOnDemand" class="login-monitor-card">
         <div>
           <strong>浏览器实时画面</strong>
-          <span>扫码时可查看并直接操作容器中的浏览器。</span>
+          <span>扫码时可在实时画面中操作浏览器。</span>
         </div>
         <el-button class="login-monitor-action" type="primary" size="large" @click="browserMonitorVisible = true">
           <span class="monitor-button-content">
@@ -598,7 +695,7 @@ onBeforeUnmount(() => {
         </template>
 
         <section v-else-if="activeView === 'tasks'" class="standalone-panel panel">
-          <div class="panel-head"><div><h3>任务中心</h3><p>查看手动、重试和每日自动任务的执行状态与发送时间。</p></div><el-button :icon="Refresh" @click="loadTasks">刷新任务</el-button></div>
+          <div class="panel-head"><div><h3>任务中心</h3><p>首轮结束后立即补发可重试的失败消息，仍失败则等 10 秒再试一次。</p></div><el-button :icon="Refresh" @click="loadTasks">刷新任务</el-button></div>
           <el-empty v-if="!tasks.length" description="暂无发送任务" />
           <el-table v-else :data="tasks" class="task-table">
             <el-table-column prop="taskId" label="任务编号" min-width="215" />
@@ -607,13 +704,22 @@ onBeforeUnmount(() => {
             <el-table-column prop="startedAt" label="开始发送" min-width="180"><template #default="scope">{{ scope.row.startedAt || '-' }}</template></el-table-column>
             <el-table-column label="进度" width="110"><template #default="scope">{{ scope.row.completed }}/{{ scope.row.total }}</template></el-table-column>
             <el-table-column label="状态" width="140"><template #default="scope"><el-tag :type="taskType(scope.row.status)" effect="plain">{{ scope.row.status }}</el-tag></template></el-table-column>
+            <el-table-column label="失败" width="75" prop="failed" />
+            <el-table-column label="操作" fixed="right" width="145">
+              <template #default="{ row }">
+                <el-button v-if="row.failed && !taskActive(row)" link type="primary"
+                  :loading="retryingTask === row.taskId" :disabled="!!retryingTask || tasks.some(taskActive)"
+                  @click="retryFailed(row)">重试失败好友</el-button>
+                <span v-else>—</span>
+              </template>
+            </el-table-column>
             <el-table-column prop="detail" label="说明" min-width="220" />
           </el-table>
         </section>
 
         <section v-else-if="activeView === 'history'" class="standalone-panel panel">
-          <div class="panel-head"><div><h3>发送历史</h3><p>{{ history.date ? `${history.date} 的实际成功发送流水（含单独发送）` : '默认显示今天的记录' }}</p></div><el-button :icon="Refresh" @click="loadHistory">刷新记录</el-button></div>
-          <el-empty v-if="!history.records?.length" description="当天暂无成功发送记录" />
+          <div class="panel-head"><div><h3>发送历史</h3><p>{{ history.date || '今天' }} · 仅记录抖音接口已接受的发送请求</p></div><el-button :icon="Refresh" @click="loadHistory">刷新记录</el-button></div>
+          <el-empty v-if="!history.records?.length" description="当天暂无发送记录" />
           <el-table v-else :data="history.records" class="task-table">
             <el-table-column prop="targetNickname" label="好友" min-width="160" />
             <el-table-column prop="message" label="消息内容" min-width="180" />
@@ -622,25 +728,34 @@ onBeforeUnmount(() => {
           </el-table>
         </section>
 
-        <section v-else-if="activeView === 'monitor'" class="panel browser-monitor-panel">
-          <div class="panel-head">
-            <div><h3>浏览器实时画面</h3><p>可在此观察Playwright浏览器；也可以打开悬浮窗后继续切换其他功能页。</p></div>
-            <el-button type="primary" :icon="Monitor" @click="floatingMonitorVisible = true">打开悬浮窗</el-button>
+        <section v-else-if="activeView === 'monitor'" class="panel" :class="{ 'browser-monitor-panel': canMonitor }">
+          <div v-if="!canMonitor" class="panel-head">
+            <div><h3>浏览器监控</h3><p>{{ monitorHint }}</p></div>
           </div>
-          <iframe v-if="!floatingMonitorVisible" class="browser-monitor-frame" :src="noVncUrl" title="浏览器实时画面" />
-          <div v-else class="monitor-floating-hint">浏览器画面已在悬浮窗中打开，可切换到其他标签页继续查看。</div>
+          <template v-else>
+            <div class="panel-head">
+              <div><h3>浏览器实时画面</h3><p>可直接操作远程浏览器，打开悬浮窗后可切换到其他功能页。</p></div>
+              <el-button type="primary" :icon="Monitor" @click="floatingMonitorVisible = true">打开悬浮窗</el-button>
+            </div>
+            <iframe v-if="!floatingMonitorVisible" class="browser-monitor-frame" :src="noVncUrl" title="浏览器实时画面" />
+            <div v-else class="monitor-floating-hint">浏览器画面已在悬浮窗中打开，可切换到其他标签页继续查看。</div>
+          </template>
         </section>
 
         <section v-else class="panel runtime-settings-panel">
           <div class="panel-head"><div><h3>运行配置</h3><p>保存后立即写入本地运行配置并影响每日自动发送，无需编辑 application.yaml。</p></div></div>
           <el-form label-position="top" class="runtime-settings-form">
             <el-form-item label="启用每日自动任务"><el-switch v-model="runtimeSettings.autoSendEnabled" active-text="已启用" inactive-text="已关闭" /></el-form-item>
-            <el-form-item label="每日执行时间"><el-time-picker v-model="runtimeSettings.scheduleTime" value-format="HH:mm" format="HH:mm" :clearable="false" /></el-form-item>
-            <el-form-item label="自动发送消息"><el-input v-model="runtimeSettings.message" maxlength="100" show-word-limit /></el-form-item>
+            <el-form-item label="每日执行时间">
+              <el-time-picker v-model="runtimeSettings.scheduleTime" value-format="HH:mm" format="HH:mm" :clearable="false" />
+              <el-button type="primary" plain style="margin-left: 12px" :loading="testingDaily" :disabled="savingRuntimeSettings" @click="testDailyTask">立即测试</el-button>
+              <div class="form-hint">按已保存的名单和发送配置执行一次。开启真实发送时，测试成功会写入发送历史。</div>
+            </el-form-item>
+            <el-form-item label="群发和自动发送消息"><MessageEditor v-model="runtimeSettings.message" /></el-form-item>
             <el-form-item label="真实发送消息"><el-switch v-model="runtimeSettings.sendMessage" active-text="真实发送" inactive-text="仅选择好友" /></el-form-item>
             <el-form-item label="允许当天重复发送">
               <el-switch v-model="runtimeSettings.allowRepeatedSend" active-text="允许重复" inactive-text="当天仅一次" />
-              <div class="form-hint">关闭时，同一好友当天已确认发送成功后，后续单发、群发和定时任务都会自动跳过。</div>
+              <div class="form-hint">关闭时，同一好友当天已有成功发送记录就会自动跳过。开启后每次成功发送都会单独记录。</div>
             </el-form-item>
             <el-form-item label="浏览器模式">
               <el-switch v-model="runtimeSettings.headless" active-text="无头运行" inactive-text="有头运行" />
@@ -690,19 +805,23 @@ onBeforeUnmount(() => {
     <el-dialog v-model="individualDialogVisible" title="单独发送消息" width="420px" destroy-on-close>
       <el-form label-position="top">
         <el-form-item label="好友"><el-input v-model="individualTarget" disabled /></el-form-item>
-        <el-form-item label="消息内容"><el-input v-model="individualMessage" maxlength="100" show-word-limit /></el-form-item>
+        <el-form-item label="消息内容"><MessageEditor v-model="individualMessage" /></el-form-item>
       </el-form>
-      <template #footer><el-button @click="individualDialogVisible = false">取消</el-button><el-button type="primary" @click="sendIndividually">确认发送</el-button></template>
+      <template #footer>
+        <el-button @click="individualDialogVisible = false">取消</el-button>
+        <el-button :loading="individualAction === 'check'" :disabled="individualAction === 'send'" @click="sendIndividually(false)">仅检查会话</el-button>
+        <el-button type="primary" :loading="individualAction === 'send'" :disabled="individualAction === 'check'" @click="sendIndividually(true)">确认发送</el-button>
+      </template>
     </el-dialog>
 
     <el-dialog v-model="browserMonitorVisible" title="浏览器实时画面" width="min(1280px, 92vw)" draggable destroy-on-close>
-      <p class="monitor-dialog-tip">可在此查看扫码登录过程和当前网页状态。关闭窗口不会停止浏览器。</p>
-      <iframe class="browser-monitor-frame dialog-monitor-frame" :src="noVncUrl" title="浏览器实时画面" />
+      <p class="monitor-dialog-tip">可在此查看扫码登录过程和当前网页状态。点击画面可直接操作浏览器。</p>
+      <iframe v-if="canMonitor" class="browser-monitor-frame dialog-monitor-frame" :src="noVncUrl" title="浏览器实时画面" />
     </el-dialog>
 
     <el-dialog v-model="floatingMonitorVisible" class="floating-monitor-dialog" style="height: min(70vh, 720px)" title="浏览器悬浮监控" width="min(860px, 78vw)" top="10vh" draggable :modal="false" :modal-penetrable="true" :close-on-click-modal="false" destroy-on-close>
       <p class="monitor-dialog-tip">拖动标题栏可移动窗口；切换页面不会关闭此窗口。</p>
-      <iframe class="browser-monitor-frame floating-monitor-frame" :src="noVncUrl" title="浏览器悬浮监控" />
+      <iframe v-if="canMonitor" class="browser-monitor-frame floating-monitor-frame" :src="noVncUrl" title="浏览器悬浮监控" />
     </el-dialog>
   </main>
 </template>

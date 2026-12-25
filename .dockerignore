@@ -1,0 +1,5 @@
+**
+!start.sh
+!target/
+target/*
+!target/*.jar

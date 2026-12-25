@@ -8,13 +8,13 @@ import com.umik.tiktoksparkflow.dto.BulkSendCommand;
 import com.umik.tiktoksparkflow.dto.SendCommand;
 import com.umik.tiktoksparkflow.entity.SendHistoryRecordEntity;
 import com.umik.tiktoksparkflow.mapper.FriendSelectionMapper;
+import com.umik.tiktoksparkflow.mapper.FriendListMapper;
 import com.umik.tiktoksparkflow.mapper.SendHistoryMapper;
 import com.umik.tiktoksparkflow.service.SendService;
 import com.umik.tiktoksparkflow.service.RuntimeSettingsService;
-import com.umik.tiktoksparkflow.utils.SendReceiptParser;
 import com.umik.tiktoksparkflow.utils.Gmt8Time;
+import com.umik.tiktoksparkflow.utils.SendReceiptParser;
 import com.umik.tiktoksparkflow.vo.BulkSendVO;
-import com.umik.tiktoksparkflow.vo.SendReceiptVO;
 import com.umik.tiktoksparkflow.vo.SendResultVO;
 import org.springframework.stereotype.Service;
 
@@ -28,6 +28,7 @@ public class SendServiceImpl implements SendService {
     private final SingleUserProfileGuard profileGuard;
     private final BrowserRuntime browserRuntime;
     private final FriendSelectionMapper selectionMapper;
+    private final FriendListMapper friendListMapper;
     private final SendHistoryMapper historyMapper;
     private final RuntimeSettingsService runtimeSettingsService;
 
@@ -37,6 +38,7 @@ public class SendServiceImpl implements SendService {
             SingleUserProfileGuard profileGuard,
             BrowserRuntime browserRuntime,
             FriendSelectionMapper selectionMapper,
+            FriendListMapper friendListMapper,
             SendHistoryMapper historyMapper,
             RuntimeSettingsService runtimeSettingsService
     ) {
@@ -45,6 +47,7 @@ public class SendServiceImpl implements SendService {
         this.profileGuard = profileGuard;
         this.browserRuntime = browserRuntime;
         this.selectionMapper = selectionMapper;
+        this.friendListMapper = friendListMapper;
         this.historyMapper = historyMapper;
         this.runtimeSettingsService = runtimeSettingsService;
     }
@@ -58,17 +61,24 @@ public class SendServiceImpl implements SendService {
         }
         try (SingleUserProfileGuard.Lease ignored = profileGuard.acquire()) {
             return browserRuntime.execute(page -> {
+                var cached = friendListMapper.load();
                 TiktokCreatorClient creator = new TiktokCreatorClient(
-                        page, configuration, receiptParser);
+                        page, configuration, receiptParser, cached.friends());
                 creator.requireAuthentication();
-                creator.selectFriend(command.targetNickname());
+                var type = cached.conversationTypes().get(command.targetNickname());
+                if (type == null) creator.selectFriend(command.targetNickname());
+                else creator.selectFriend(command.targetNickname(), type);
 
                 if (!command.sendMessage()) {
+                    if (TiktokCreatorClient.NATIVE_SPARK.equals(command.message())) {
+                        creator.checkSparkPicker();
+                        return new SendResultVO(true, false, command.targetNickname(),
+                                "已核对会话并找到原生大火花，未发送", null);
+                    }
+                    creator.checkSelectedConversation();
                     return SendResultVO.selected(command.targetNickname());
                 }
-                SendReceiptVO receipt = creator.sendAndConfirm(command.message());
-                recordDirectSend(command.targetNickname(), command.message());
-                return SendResultVO.confirmed(command.targetNickname(), receipt);
+                return submitAndRecord(creator, command.targetNickname(), command.message());
             });
         }
     }
@@ -82,8 +92,9 @@ public class SendServiceImpl implements SendService {
 
         try (SingleUserProfileGuard.Lease ignored = profileGuard.acquire()) {
             return browserRuntime.execute(page -> {
+                var cached = friendListMapper.load();
                 TiktokCreatorClient creator = new TiktokCreatorClient(
-                        page, configuration, receiptParser);
+                        page, configuration, receiptParser, cached.friends());
                 creator.requireAuthentication();
                 List<SendResultVO> results = new ArrayList<>();
 
@@ -96,11 +107,11 @@ public class SendServiceImpl implements SendService {
                             results.add(SendResultVO.skippedAlreadySent(target));
                             continue;
                         }
-                        creator.selectFriend(target);
+                        var type = cached.conversationTypes().get(target);
+                        if (type == null) creator.selectFriend(target);
+                        else creator.selectFriend(target, type);
                         if (command.sendMessage()) {
-                            SendReceiptVO receipt = creator.sendAndConfirm(command.message());
-                            recordDirectSend(target, command.message());
-                            results.add(SendResultVO.confirmed(target, receipt));
+                            results.add(submitAndRecord(creator, target, command.message()));
                         } else {
                             results.add(SendResultVO.selected(target));
                         }
@@ -120,12 +131,14 @@ public class SendServiceImpl implements SendService {
         }
     }
 
-    private void recordDirectSend(String target, String message) {
+    private SendResultVO submitAndRecord(TiktokCreatorClient creator, String target, String message) {
+        var receipt = creator.sendAndConfirm(message);
         historyMapper.record(new SendHistoryRecordEntity(
                 "direct",
                 target,
                 message,
                 Gmt8Time.now()));
+        return SendResultVO.confirmed(target, receipt);
     }
 
 }

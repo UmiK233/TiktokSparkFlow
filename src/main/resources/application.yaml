@@ -22,5 +22,4 @@ tiktok:
     login-timeout: 5m
     authentication-check-timeout: 10s
     friend-scan-timeout: 3m
-    visible-confirmation-timeout: 10s
     bulk-send-interval: 1s

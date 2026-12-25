@@ -3,15 +3,15 @@ package com.umik.tiktoksparkflow.browser;
 import com.umik.tiktoksparkflow.config.TiktokSenderConfiguration;
 import com.umik.tiktoksparkflow.enums.LoginStatus;
 import com.umik.tiktoksparkflow.enums.ConversationType;
-import com.umik.tiktoksparkflow.vo.SendReceiptVO;
 import com.umik.tiktoksparkflow.vo.LoginQrVO;
 import com.umik.tiktoksparkflow.exception.LoginRequiredException;
 import com.umik.tiktoksparkflow.exception.RiskVerificationRequiredException;
-import com.umik.tiktoksparkflow.utils.SendReceiptParser;
 import com.umik.tiktoksparkflow.utils.TextNormalizer;
+import com.umik.tiktoksparkflow.utils.SendReceiptParser;
+import com.umik.tiktoksparkflow.vo.SendReceiptVO;
+import com.microsoft.playwright.Response;
 import com.microsoft.playwright.Locator;
 import com.microsoft.playwright.Page;
-import com.microsoft.playwright.Response;
 import com.microsoft.playwright.options.BoundingBox;
 import com.microsoft.playwright.options.WaitUntilState;
 
@@ -26,13 +26,12 @@ import java.util.List;
  * Playwright 页面对象只作为浏览器运行时对象保存在这里，不会进入接口数据对象。
  */
 public final class TiktokCreatorClient {
+    public static final String NATIVE_SPARK = "【抖音原生大火花】";
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(TiktokCreatorClient.class);
     private static final String CHAT_URL =
             "https://creator.douyin.com/creator-micro/data/following/chat";
-    private static final String MESSAGE_SEND_PATH = "/v1/message/send";
-    private static final String FRIEND_ENTRY_SELECTOR =
-            "#sub-app div[class*='semi-list-item-body'][class*='semi-list-item-body-flex-start']:visible";
-    private static final String FRIEND_NAME_SELECTOR =
-            "span[class*='item-header-name-']";
+    private final ChatDom dom;
+    private String selectedTarget;
     private static final String FRIEND_LIST_LOADING_SELECTOR =
             "#sub-app div[class*='semi-spin']";
     private static final String FRIEND_LIST_END_SELECTOR =
@@ -59,14 +58,16 @@ public final class TiktokCreatorClient {
     private final TiktokSenderConfiguration properties;
     private final SendReceiptParser receiptParser;
 
-    public TiktokCreatorClient(
-            Page page,
-            TiktokSenderConfiguration properties,
-            SendReceiptParser receiptParser
-    ) {
+    public TiktokCreatorClient(Page page, TiktokSenderConfiguration properties, SendReceiptParser receiptParser) {
+        this(page, properties, receiptParser, List.of());
+    }
+
+    public TiktokCreatorClient(Page page, TiktokSenderConfiguration properties,
+                               SendReceiptParser receiptParser, List<String> knownNames) {
         this.page = page;
-        this.properties = properties;
         this.receiptParser = receiptParser;
+        this.dom = new ChatDom(page, knownNames);
+        this.properties = properties;
     }
 
     public boolean checkAuthentication() {
@@ -279,8 +280,8 @@ public final class TiktokCreatorClient {
 
     private boolean workspaceVisible() {
         try {
-            Locator workspace = page.locator("#sub-app");
-            return workspace.count() > 0 && workspace.isVisible();
+            return dom.tab(ConversationType.FRIEND.tabText()).count() == 1 || dom.tab(ConversationType.GROUP.tabText()).count() == 1
+                    || dom.entries().count() > 0;
         } catch (RuntimeException ignored) {
             return false;
         }
@@ -320,40 +321,60 @@ public final class TiktokCreatorClient {
         return selectTargetInTab(targetNickname, tabText, true);
     }
 
-    private boolean selectTargetInTab(String targetNickname, String tabText, boolean resetToChatHome) {
+    private boolean selectTargetInTab(String targetNickname, String tabText, boolean tryOtherTab) {
+        selectedTarget = null;
+        boolean defaultList = ConversationType.DEFAULT.tabText().equals(tabText)
+                || (ConversationType.FRIEND.tabText().equals(tabText) && dom.tab(tabText).count() == 0);
+        boolean reuse = defaultList && firstFriendEntryVisible()
+                && dom.tab(ConversationType.GROUP.tabText()).and(page.locator("[aria-selected='true']")).count() == 0;
+        if (reuse) {
+            if (scanCurrentList(targetNickname, tabText)) return true;
+            // 进入会话后可能只剩精简列表。仅在查找未命中后恢复首页一次。
+            requireNoRiskVerification();
+            log.info("当前会话列表未命中，重新打开私信首页");
+        }
         try {
-            // 进入某个会话后，抖音会把左侧栏替换为该会话上下文中的精简列表。
-            // 先回到聊天首页，再打开目标标签，避免把上一次会话的列表当作新标签列表。
-            if (resetToChatHome) {
+            if (reuse || defaultList || dom.tab(tabText).count() != 1) {
                 navigateToChat();
                 page.waitForTimeout(800);
             }
             openConversationTab(tabText);
-            // “朋友私信”和“群消息”是两次相互独立的查找；本标签完整扫描未命中后，
-            // 外层会重新回到首页，再从另一个标签开始扫描。
             page.waitForTimeout(800);
             if (!waitForConversationListReady(Duration.ofSeconds(60))) {
-                return false;
+                throw new IllegalStateException(tabText + "列表加载超时" + dom.diagnostics());
             }
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException failure) {
+            log.warn("打开{}失败，{}，原因={}", tabText, dom.diagnostics(), failure.getClass().getSimpleName());
+            if (!tryOtherTab) throw failure;
             return false;
         }
+        return scanCurrentList(targetNickname, tabText);
+    }
+
+    private boolean scanCurrentList(String targetNickname, String tabText) {
         resetFriendListToTop();
         long deadline = System.nanoTime() + properties.getFriendScanTimeout().toNanos();
         long idleTimeoutNanos = Duration.ofSeconds(15).toNanos();
         long lastListActivity = System.nanoTime();
         String previousSignature = "";
+        LinkedHashSet<String> scanned = new LinkedHashSet<>();
         while (System.nanoTime() < deadline) {
-            Locator entries = friendEntries();
+            List<ChatDom.Row> rows = dom.snapshot();
             StringBuilder signature = new StringBuilder();
-            for (int index = 0; index < entries.count(); index++) {
-                Locator entry = entries.nth(index);
-                String name = friendName(entry);
+            ChatDom.Row target = null;
+            for (ChatDom.Row row : rows) {
+                String name = row.name();
+                if (!name.isBlank()) scanned.add(name);
                 signature.append(name).append('|');
                 if (targetNickname.equals(name)) {
-                    entry.click();
-                    return true;
+                    if (target != null) throw new IllegalStateException("列表中存在同名会话，停止发送");
+                    target = row;
                 }
+            }
+            if (target != null) {
+                friendEntries().nth(target.index()).click();
+                selectedTarget = targetNickname;
+                return true;
             }
             String currentSignature = signature.toString();
             long now = System.nanoTime();
@@ -364,11 +385,13 @@ public final class TiktokCreatorClient {
             boolean scrolled = scrollFriendList();
             if (scrolled) {
                 lastListActivity = now;
-            } else if (now - lastListActivity >= idleTimeoutNanos) {
+            } else if (friendListEndVisible() || now - lastListActivity >= idleTimeoutNanos) {
                 break;
             }
             page.waitForTimeout(800);
         }
+        log.warn("{}未找到目标，累计识别昵称数={}，页面精确匹配数={}，{}", tabText, scanned.size(),
+                page.getByText(targetNickname, new Page.GetByTextOptions().setExact(true)).count(), dom.diagnostics());
         return false;
     }
 
@@ -389,39 +412,29 @@ public final class TiktokCreatorClient {
             java.util.Map<String, String> avatars,
             java.util.Map<String, ConversationType> conversationTypes
     ) {
-        // 聊天页首次进入时默认是“全部”列表，其中同时含有好友和群聊；
-        // 不能因为已有会话项就把当前列表直接当作“朋友私信”。
-        // 每次同步均从聊天首页显式切换到朋友私信，确保类型不会被错误标记。
+        // 默认列表可能混合好友和群聊，只有明确进入好友标签才标记为好友。
         navigateToChat();
-        openConversationTab(ConversationType.FRIEND.tabText());
+        ConversationType source = openConversationTab(ConversationType.FRIEND.tabText());
         if (!waitForConversationListReady(Duration.ofSeconds(60))) {
-            throw new IllegalStateException("“朋友私信”在 60 秒内没有加载完成");
+            throw new IllegalStateException("“朋友私信”在 60 秒内没有加载完成" + dom.diagnostics());
         }
         resetFriendListToTop();
         long deadline = System.nanoTime() + properties.getFriendScanTimeout().toNanos();
-        int idleRounds = 0;
         int stuckRounds = 0;
 
         while (System.nanoTime() < deadline) {
-            Locator entries = friendEntries();
             int sizeBefore = friends.size();
-            for (int index = 0; index < entries.count(); index++) {
-                Locator entry = entries.nth(index);
-                String name = friendName(entry);
+            for (ChatDom.Row row : dom.snapshot()) {
+                String name = row.name();
                 if (!name.isBlank()) {
                     friends.add(name);
-                    conversationTypes.putIfAbsent(name, ConversationType.FRIEND);
-                    String avatarUrl = friendAvatar(entry);
+                    conversationTypes.putIfAbsent(name, source);
+                    String avatarUrl = row.avatar();
                     if (!avatarUrl.isBlank()) {
                         avatars.put(name, avatarUrl);
                     }
                 }
             }
-
-            if (friendListEndVisible()) {
-                break;
-            }
-
             if (friendListLoadingVisible()) {
                 page.waitForTimeout(1200);
             }
@@ -434,19 +447,17 @@ public final class TiktokCreatorClient {
                 break;
             }
 
-            idleRounds = friends.size() > sizeBefore ? 0 : idleRounds + 1;
-            stuckRounds = scrollState.moved() ? 0 : stuckRounds + 1;
-            if (idleRounds >= FRIEND_LIST_IDLE_ROUNDS
-                    || stuckRounds >= FRIEND_LIST_STUCK_ROUNDS) {
-                break;
-            }
+            stuckRounds = scrollState.moved() || friends.size() > sizeBefore ? 0 : stuckRounds + 1;
+            if (stuckRounds >= FRIEND_LIST_STUCK_ROUNDS) break;
             page.waitForTimeout(1200);
         }
 
         if (friends.isEmpty()) {
-            throw new IllegalStateException("朋友私信列表为空或网页结构已经更新");
+            throw new IllegalStateException("扫描结束，未能识别会话昵称，已保留原名单" + dom.diagnostics());
         }
-        collectGroupConversations(friends, avatars, conversationTypes);
+        if (dom.tab(ConversationType.GROUP.tabText()).count() == 1) {
+            collectGroupConversations(friends, avatars, conversationTypes);
+        }
     }
 
     private void collectGroupConversations(
@@ -464,15 +475,14 @@ public final class TiktokCreatorClient {
         long deadline = System.nanoTime() + properties.getFriendScanTimeout().toNanos();
         int idleRounds = 0;
         while (System.nanoTime() < deadline) {
-            Locator entries = friendEntries();
             int sizeBefore = conversations.size();
-            for (int index = 0; index < entries.count(); index++) {
-                Locator entry = entries.nth(index);
-                String name = friendName(entry);
+            for (ChatDom.Row row : dom.snapshot()) {
+                String name = row.name();
                 if (!name.isBlank()) {
                     conversations.add(name);
-                    conversationTypes.putIfAbsent(name, ConversationType.GROUP);
-                    String avatarUrl = friendAvatar(entry);
+                    conversationTypes.compute(name, (key, type) ->
+                            type == ConversationType.FRIEND ? type : ConversationType.GROUP);
+                    String avatarUrl = row.avatar();
                     if (!avatarUrl.isBlank()) avatars.put(name, avatarUrl);
                 }
             }
@@ -498,21 +508,62 @@ public final class TiktokCreatorClient {
 
     public SendReceiptVO sendAndConfirm(String message) {
         requireNoRiskVerification();
-        Locator input = locateInput();
-        int countBefore = countOwnMessages(message);
-        typeMessage(input, message);
-        Response response = page.waitForResponse(
-                item -> item.url().contains(MESSAGE_SEND_PATH)
-                        && "POST".equalsIgnoreCase(item.request().method()),
-                () -> input.press("Enter"));
-        SendReceiptVO receipt = receiptParser.parse(response);
-        requireNoRiskVerification();
-        if (!receipt.accepted()) {
-            throw new IllegalStateException("抖音服务端拒绝了本次发送：" + receipt);
+        String target = selectedTarget;
+        selectedTarget = null;
+        if (NATIVE_SPARK.equals(message)) {
+            Locator spark = prepareSpark(target);
+            return submitWithReceipt(() -> spark.click(new Locator.ClickOptions().setTimeout(2500)));
         }
-        if (!waitForVisibleConfirmation(input, message, countBefore)) {
-            throw new IllegalStateException(
-                    "服务端已接受请求，但页面中没有确认到新的己方消息气泡");
+        locateInput(target).click();
+        Locator input = dom.focusedEditor();
+        if (!dom.matches(input, target) || !editorText(input).isEmpty()) {
+            throw new IllegalStateException("聚焦输入框后会话已变化或已有草稿，停止发送");
+        }
+        typeMessage(input, message);
+        if (!dom.matches(input, target) || !editorText(input).equals(TextNormalizer.normalize(message))) {
+            throw new IllegalStateException("会话标题或输入内容发生变化，停止发送");
+        }
+        log.info("已核对目标会话和输入内容，准备按 Enter");
+        return submitWithReceipt(() -> input.press("Enter", new Locator.PressOptions().setTimeout(2000)));
+    }
+
+    private Locator prepareSpark(String target) {
+        Locator spark = new SparkPicker(page).open(locateInput(target));
+        requireNoRiskVerification();
+        Locator input = dom.editor();
+        if (spark.count() != 1 || input.count() != 1 || !dom.matches(input, target) || !editorText(input).isEmpty()) {
+            throw new IllegalStateException("表情面板打开后会话或输入框已变化，停止发送");
+        }
+        return spark;
+    }
+
+    public static final class RetryableRejection extends IllegalStateException {
+        public RetryableRejection(String message) { super(message); }
+    }
+
+    private SendReceiptVO submitWithReceipt(Runnable submit) {
+        Response response;
+        try {
+            response = page.waitForResponse(
+                    item -> "POST".equalsIgnoreCase(item.request().method())
+                            && item.url().contains("/v1/message/send"),
+                    submit);
+        } catch (com.microsoft.playwright.TimeoutError error) {
+            throw new IllegalStateException("发送或等待抖音回执超时，未写入成功记录", error);
+        }
+        SendReceiptVO receipt = receiptParser.parse(response);
+        log.info("抖音发送回执 HTTP={}，接受={}", receipt.httpStatus(), receipt.accepted());
+        if (!receipt.accepted()) {
+            requireNoRiskVerification();
+            String detail = "抖音未接受本次发送，HTTP " + receipt.httpStatus()
+                    + (receipt.decision().isBlank() ? "" : "，" + receipt.decision());
+            // 只对明确未发送的业务失败补发。无回执、权限拒绝和验证状态不自动重试。
+            if (receipt.httpStatus() == 200 && (receipt.decision().equals("status_code=8610")
+                    || receipt.decision().equals("success=false") || receipt.decision().equals("FAILED")
+                    || receipt.decision().equals("FAIL"))) {
+                throw new RetryableRejection(detail);
+            }
+            throw new IllegalStateException(detail);
         }
         return receipt;
     }
@@ -523,48 +574,33 @@ public final class TiktokCreatorClient {
                 .setTimeout(properties.getNavigationTimeout().toMillis()));
     }
 
-    private void openConversationTab(String tabText) {
+    private ConversationType openConversationTab(String tabText) {
+        boolean group = ConversationType.GROUP.tabText().equals(tabText);
+        boolean useDefault = ConversationType.DEFAULT.tabText().equals(tabText);
+        long fallbackAt = System.nanoTime() + Duration.ofSeconds(2).toNanos();
         long deadline = System.nanoTime() + CONVERSATION_TAB_READY_TIMEOUT.toNanos();
         while (System.nanoTime() < deadline) {
-            if (tryOpenConversationTab(tabText)) {
-                return;
+            if (!useDefault && tryOpenConversationTab(tabText)) {
+                return group ? ConversationType.GROUP : ConversationType.FRIEND;
+            }
+            if (!group && (useDefault || System.nanoTime() >= fallbackAt) && firstFriendEntryVisible()) {
+                log.info("使用当前会话列表，{}", dom.diagnostics());
+                return ConversationType.DEFAULT;
             }
             page.waitForTimeout(300);
         }
         throw new IllegalStateException("找不到“" + tabText
-                + "”标签页，可能是抖音网页结构已更新或页面尚未加载完成");
+                + "”标签页" + dom.diagnostics());
     }
 
     private boolean tryOpenConversationTab(String tabText) {
-        for (boolean exact : List.of(true, false)) {
-            try {
-                Locator candidate = page.getByText(
-                        tabText, new Page.GetByTextOptions().setExact(exact));
-                for (int index = 0; index < candidate.count(); index++) {
-                    Locator tab = candidate.nth(index);
-                    if (tab.isVisible()) {
-                        tab.click();
-                        page.waitForTimeout(600);
-                        return true;
-                    }
-                }
-            } catch (RuntimeException ignored) {
-                // 当前定位方式不可用，继续尝试备用定位方式。
-            }
-        }
-        if ("朋友私信".equals(tabText)) {
-            try {
-                Locator fallback = page.locator("xpath=//*[@id='sub-app']/div/div/div[1]/div[2]");
-                if (fallback.count() > 0 && fallback.first().isVisible()) {
-                    fallback.first().click();
-                    page.waitForTimeout(600);
-                    return true;
-                }
-            } catch (RuntimeException ignored) {
-                // 旧版网页结构兜底失败后使用统一异常提示。
-            }
-        }
-        return false;
+        Locator tab = dom.tab(tabText);
+        if (tab.count() != 1) return false;
+        tab.click(new Locator.ClickOptions().setTimeout(2000));
+        page.waitForTimeout(600);
+        if (tab.count() != 1) return false;
+        String selected = tab.getAttribute("aria-selected", new Locator.GetAttributeOptions().setTimeout(1500));
+        return !"false".equals(selected);
     }
 
     private boolean firstFriendEntryVisible() {
@@ -576,115 +612,36 @@ public final class TiktokCreatorClient {
         }
     }
 
-    private boolean textVisible(String text) {
-        try {
-            Locator matches = page.getByText(text, new Page.GetByTextOptions().setExact(true));
-            for (int index = 0; index < matches.count(); index++) {
-                if (matches.nth(index).isVisible()) {
-                    return true;
-                }
-            }
-        } catch (RuntimeException ignored) {
-            // 页面切换期间节点可能瞬时失效，按不可见处理。
-        }
-        return false;
-    }
-
-    private boolean clickVisibleFriendName(String targetNickname) {
-        try {
-            Locator matches = page.getByText(
-                    targetNickname,
-                    new Page.GetByTextOptions().setExact(true));
-            Locator leftmost = null;
-            double leftmostX = Double.MAX_VALUE;
-            for (int index = 0; index < matches.count(); index++) {
-                Locator match = matches.nth(index);
-                if (!match.isVisible()) {
-                    continue;
-                }
-                BoundingBox box = match.boundingBox();
-                if (box != null && box.x < leftmostX) {
-                    leftmost = match;
-                    leftmostX = box.x;
-                }
-            }
-            if (leftmost != null) {
-                leftmost.click();
-                return true;
-            }
-        } catch (RuntimeException ignored) {
-            // 昵称节点不可用时，继续使用列表项扫描方式定位。
-        }
-        return false;
-    }
-
     private Locator friendEntries() {
-        return page.locator(FRIEND_ENTRY_SELECTOR);
-    }
-
-    private String friendName(Locator entry) {
-        try {
-            Locator named = entry.locator(FRIEND_NAME_SELECTOR).first();
-            if (named.count() > 0) {
-                String value = TextNormalizer.normalize(named.innerText());
-                if (!value.isEmpty()) return value;
-            }
-        } catch (RuntimeException ignored) {
-            // 虚拟列表重新渲染时名称节点可能短暂失效，按无效条目处理。
-        }
-        return "";
-    }
-
-    private String friendAvatar(Locator entry) {
-        try {
-            for (Locator image : entry.locator("img").all()) {
-                if (!image.isVisible()) {
-                    continue;
-                }
-                String src = image.getAttribute("src");
-                if (src != null && !src.isBlank()) {
-                    return src.startsWith("//") ? "https:" + src : src;
-                }
-            }
-        } catch (RuntimeException ignored) {
-            // 虚拟列表刷新时头像节点可能短暂失效，昵称仍会正常保存。
-        }
-        return "";
+        return dom.entries();
     }
 
     private boolean scrollFriendList() {
         return scrollFriendListWithState().moved();
     }
 
-    @SuppressWarnings("unchecked")
     private FriendListScrollState scrollFriendListWithState() {
-        Object result = page.evaluate("""
-                () => {
-                  const first = document.querySelector(
-                    "#sub-app div[class*='semi-list-item-body'][class*='semi-list-item-body-flex-start']"
-                  );
-                  if (!first) return { containerFound: false, moved: false };
-                  let node = first.parentElement;
-                  while (node) {
-                    const style = getComputedStyle(node);
-                    const scrollable = /(auto|scroll)/.test(style.overflowY)
-                      && node.scrollHeight > node.clientHeight;
-                    if (scrollable) {
-                      const before = node.scrollTop;
-                      node.scrollTop += 800;
-                      node.dispatchEvent(new Event('scroll', { bubbles: true }));
-                      return { containerFound: true, moved: node.scrollTop > before };
-                    }
-                    node = node.parentElement;
+        return moveList(false);
+    }
+
+    private FriendListScrollState moveList(boolean reset) {
+        Object result = friendEntries().evaluateAll("""
+                (rows, reset) => {
+                  for (let node = rows[0]?.parentElement; node; node = node.parentElement) {
+                    if (node.clientHeight <= 0 || node.scrollHeight <= node.clientHeight + 1) continue;
+                    if (node !== document.scrollingElement &&
+                        !/^(auto|scroll|overlay|hidden)$/.test(getComputedStyle(node).overflowY)) continue;
+                    const before = node.scrollTop;
+                    node.scrollTo({top: reset ? 0 : before + Math.max(1, node.clientHeight * 0.85), behavior: 'instant'});
+                    return {containerFound: true, moved: node.scrollTop !== before,
+                            before, after: node.scrollTop, height: node.clientHeight, total: node.scrollHeight};
                   }
-                  return { containerFound: false, moved: false };
+                  return {containerFound: false, moved: false};
                 }
-                """);
-        if (!(result instanceof java.util.Map<?, ?> values)) {
-            return new FriendListScrollState(false, false);
-        }
-        return new FriendListScrollState(
-                Boolean.TRUE.equals(values.get("containerFound")),
+                """, reset);
+        if (!(result instanceof java.util.Map<?, ?> values)) return new FriendListScrollState(false, false);
+        log.info("会话列表{} {}", reset ? "回顶" : "滚动", values);
+        return new FriendListScrollState(Boolean.TRUE.equals(values.get("containerFound")),
                 Boolean.TRUE.equals(values.get("moved")));
     }
 
@@ -708,54 +665,58 @@ public final class TiktokCreatorClient {
     private record FriendListScrollState(boolean containerFound, boolean moved) { }
 
     private void resetFriendListToTop() {
-        Object result = page.evaluate("""
-                () => {
-                  const first = document.querySelector(
-                    "#sub-app div[class*='semi-list-item-body'][class*='semi-list-item-body-flex-start']"
-                  );
-                  if (!first) return false;
-                  let node = first.parentElement;
-                  while (node) {
-                    const style = getComputedStyle(node);
-                    const scrollable = /(auto|scroll)/.test(style.overflowY)
-                      && node.scrollHeight > node.clientHeight;
-                    if (scrollable) {
-                      node.scrollTop = 0;
-                      node.dispatchEvent(new Event('scroll', { bubbles: true }));
-                      return true;
-                    }
-                    node = node.parentElement;
-                  }
-                  return false;
-                }
-                """);
-        if (Boolean.TRUE.equals(result)) {
-            // 虚拟列表回到顶部后需要一点时间重新生成好友节点。
-            page.waitForTimeout(800);
-        }
+        if (moveList(true).moved()) page.waitForTimeout(800);
     }
 
-    private Locator locateInput() {
-        List<String> selectors = List.of(
-                "div[contenteditable='true'][data-placeholder*='消息']",
-                "div[contenteditable='true'][aria-label*='消息']",
-                "xpath=(//div[@contenteditable='true'])[last()]");
+    /** 仅核对接收方与编辑器，不聚焦、输入或提交消息。 */
+    public void checkSelectedConversation() {
+        requireNoRiskVerification();
+        locateInput(selectedTarget);
+    }
+
+    public void checkSparkPicker() {
+        requireNoRiskVerification();
+        Locator spark = prepareSpark(selectedTarget);
+        spark.click(new Locator.ClickOptions().setTrial(true).setTimeout(3000));
+        log.info("原生续火花已唯一定位并通过可点击性检查，未发送");
+        page.mouse().move(2, 2);
+        page.keyboard().press("Escape");
+    }
+
+    private Locator locateInput(String target) {
+        if (target == null) throw new IllegalStateException("未选择会话，停止发送");
         long deadline = System.nanoTime() + Duration.ofSeconds(15).toNanos();
+        String reason = "输入框尚未加载";
         while (System.nanoTime() < deadline) {
-            for (String selector : selectors) {
-                Locator input = page.locator(selector).first();
-                try {
-                    if (input.count() > 0 && input.isVisible()) {
-                        input.click();
-                        return input;
-                    }
-                } catch (RuntimeException ignored) {
-                    // 会话区域可能仍在渲染，继续等待。
+            Locator input = dom.editor();
+            int count = input.count();
+            if (count != 1) {
+                reason = count == 0 ? "没有可见的私信输入框" : "存在多个候选输入框";
+            } else if (!input.isEditable()) {
+                reason = "私信输入框不可编辑";
+            } else {
+                String status = dom.checkTarget(input, target);
+                if ("matched".equals(status)) {
+                    if (!editorText(input).isEmpty()) throw new IllegalStateException("输入框已有草稿，未发送");
+                    return input;
                 }
+                reason = switch (status) {
+                    case "different" -> "当前会话标题与目标昵称不一致";
+                    case "ambiguous" -> "会话标题存在多个候选昵称";
+                    default -> "未定位到输入框所在面板的会话标题";
+                };
             }
             page.waitForTimeout(200);
         }
-        throw new IllegalStateException("找不到私信输入框");
+        requireNoRiskVerification();
+        dom.logEditorFailure(reason, target);
+        throw new IllegalStateException(reason + "，未发送" + dom.diagnostics());
+    }
+
+    private String editorText(Locator input) {
+        Object value = input.evaluateAll("els => els.length === 1 ? (els[0].value ?? els[0].innerText) : null");
+        if (!(value instanceof String text)) throw new IllegalStateException("输入框已变化，无法核对内容");
+        return TextNormalizer.normalize(text);
     }
 
     private void typeMessage(Locator input, String message) {
@@ -766,34 +727,4 @@ public final class TiktokCreatorClient {
             if (index < lines.length - 1) input.press("Shift+Enter");
         }
     }
-
-    private boolean waitForVisibleConfirmation(Locator input, String message, int countBefore) {
-        long deadline = System.nanoTime() + properties.getVisibleConfirmationTimeout().toNanos();
-        while (System.nanoTime() < deadline) {
-            page.waitForTimeout(500);
-            if (TextNormalizer.normalize(input.innerText()).isEmpty()
-                    && countOwnMessages(message) > countBefore) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private int countOwnMessages(String expectedMessage) {
-        Locator rows = page.locator("[class*='box-item-'][class*='is-me']");
-        int matched = 0;
-        for (int index = 0; index < rows.count(); index++) {
-            Locator row = rows.nth(index);
-            try {
-                Locator textNode = row.locator("pre, [class*='text-']").first();
-                String actual = TextNormalizer.normalize(
-                        textNode.count() > 0 ? textNode.innerText() : row.innerText());
-                if (TextNormalizer.normalize(expectedMessage).equals(actual)) matched++;
-            } catch (RuntimeException ignored) {
-                // 虚拟列表更新时可能出现瞬态节点，忽略后继续检查。
-            }
-        }
-        return matched;
-    }
-
 }

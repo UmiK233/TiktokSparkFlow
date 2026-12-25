@@ -22,9 +22,11 @@ public record SendTaskEntity(
         String startedAt,
         String finishedAt,
         boolean cancelRequested,
-        String detail
+        String detail,
+        java.util.Map<String, Integer> pendingRetries
 ) {
     public SendTaskEntity {
+        pendingRetries = pendingRetries == null ? java.util.Map.of() : java.util.Map.copyOf(pendingRetries);
         targets = targets == null ? List.of() : List.copyOf(targets);
         results = results == null ? List.of() : List.copyOf(results);
         currentTarget = currentTarget == null ? "" : currentTarget;

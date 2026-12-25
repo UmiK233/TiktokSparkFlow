@@ -32,6 +32,7 @@ COPY ./target/*.jar ./app.jar
 
 # 容器时区与项目时间格式保持一致
 ENV TZ=Asia/Shanghai
+ENV DISPLAY=:99
 ENV JAVA_TOOL_OPTIONS="-Duser.timezone=Asia/Shanghai -Dplaywright.cli.dir=/opt/playwright-driver"
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 

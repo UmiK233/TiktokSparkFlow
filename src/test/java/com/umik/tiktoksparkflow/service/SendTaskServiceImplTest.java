@@ -105,6 +105,41 @@ class SendTaskServiceImplTest {
     }
 
     @Test
+    void retriesRejectedFriendImmediatelyThenAfterTenSeconds() {
+        BrowserRuntime browserRuntime = mock(BrowserRuntime.class);
+        FriendSelectionMapper selectionMapper = mock(FriendSelectionMapper.class);
+        SendTaskMapper taskMapper = mock(SendTaskMapper.class);
+        SendHistoryMapper historyMapper = mock(SendHistoryMapper.class);
+        com.umik.tiktoksparkflow.service.RuntimeSettingsService runtimeSettingsService = mock(com.umik.tiktoksparkflow.service.RuntimeSettingsService.class);
+        when(runtimeSettingsService.get()).thenReturn(new RuntimeSettingsVO(false, "00:00", "续火花", true, false, true, false,
+                "", "", 587, "", "", "", true, "subject", "content"));
+        when(taskMapper.loadAll()).thenReturn(List.of());
+        when(selectionMapper.load()).thenReturn(new FriendSelectionEntity(List.of("测试好友甲", "测试好友丙")));
+        var attempts = new java.util.concurrent.CopyOnWriteArrayList<Long>();
+        AtomicInteger calls = new AtomicInteger();
+        when(browserRuntime.execute(any())).thenAnswer(invocation -> {
+            int call = calls.incrementAndGet();
+            attempts.add(System.nanoTime());
+            if (call == 1) return "ok";
+            throw new com.umik.tiktoksparkflow.browser.TiktokCreatorClient.RetryableRejection("status_code=8610");
+        });
+        var service = service(browserRuntime, selectionMapper, taskMapper, historyMapper, runtimeSettingsService);
+        try {
+            var task = service.create(new BulkSendCommand("续火花", true));
+            var done = awaitTerminal(service, task.taskId(), 30);
+            assertEquals(4, calls.get());
+            assertEquals(1, done.succeeded());
+            assertEquals(1, done.failed());
+            assertEquals(2, done.completed());
+            assertEquals(SendTaskItemStatus.SENT, done.results().get(0).status());
+            org.junit.jupiter.api.Assertions.assertTrue(attempts.get(2) - attempts.get(1) < Duration.ofSeconds(2).toNanos());
+            org.junit.jupiter.api.Assertions.assertTrue(attempts.get(3) - attempts.get(2) >= Duration.ofSeconds(10).toNanos());
+        } finally {
+            service.destroy();
+        }
+    }
+
+    @Test
     void retryTaskContainsOnlyFailedFriends() {
         BrowserRuntime browserRuntime = mock(BrowserRuntime.class);
         FriendSelectionMapper selectionMapper = mock(FriendSelectionMapper.class);
@@ -129,7 +164,7 @@ class SendTaskServiceImplTest {
                 "2026-08-04T09:59:01+08:00",
                 "2026-08-04T10:01:00+08:00",
                 false,
-                "存在失败好友");
+                "存在失败好友", java.util.Map.of());
         when(taskMapper.loadAll()).thenReturn(List.of(source));
         when(historyMapper.wasSentToday("失败好友")).thenReturn(true);
 
@@ -174,7 +209,11 @@ class SendTaskServiceImplTest {
     }
 
     private SendTaskVO awaitTerminal(SendTaskService service, String taskId) {
-        long deadline = System.nanoTime() + Duration.ofSeconds(3).toNanos();
+        return awaitTerminal(service, taskId, 3);
+    }
+
+    private SendTaskVO awaitTerminal(SendTaskService service, String taskId, int seconds) {
+        long deadline = System.nanoTime() + Duration.ofSeconds(seconds).toNanos();
         while (System.nanoTime() < deadline) {
             SendTaskVO task = service.get(taskId);
             if (task.status() == SendTaskStatus.COMPLETED

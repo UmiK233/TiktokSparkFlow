@@ -8,7 +8,6 @@ import com.umik.tiktoksparkflow.dto.BulkSendCommand;
 import com.umik.tiktoksparkflow.entity.SendHistoryRecordEntity;
 import com.umik.tiktoksparkflow.entity.SendTaskEntity;
 import com.umik.tiktoksparkflow.entity.SendTaskItemEntity;
-import com.umik.tiktoksparkflow.vo.SendReceiptVO;
 import com.umik.tiktoksparkflow.vo.SendTaskItemVO;
 import com.umik.tiktoksparkflow.enums.SendTaskItemStatus;
 import com.umik.tiktoksparkflow.vo.SendTaskVO;
@@ -23,8 +22,8 @@ import com.umik.tiktoksparkflow.service.SendTaskService;
 import com.umik.tiktoksparkflow.service.RuntimeSettingsService;
 import com.umik.tiktoksparkflow.service.LoginExpiryEmailNotifier;
 import com.umik.tiktoksparkflow.mapper.SendTaskMapper;
-import com.umik.tiktoksparkflow.utils.SendReceiptParser;
 import com.umik.tiktoksparkflow.utils.Gmt8Time;
+import com.umik.tiktoksparkflow.utils.SendReceiptParser;
 import jakarta.annotation.PostConstruct;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.stereotype.Service;
@@ -142,6 +141,7 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
                 return state.snapshot();
             }
             state.cancelRequested = true;
+            state.notifyAll();
             state.detail = "已请求取消，将在当前好友处理完成后停止";
             persist(state);
             return state.snapshot();
@@ -151,6 +151,7 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
     @Override
     public SendTaskVO retryFailed(String taskId) {
         SendTaskVO source = get(taskId);
+        if (!isTerminal(source.status())) throw new IllegalArgumentException("请等待原任务结束后再重试");
         List<String> failedTargets = source.results().stream()
                 .filter(result -> result.status() == SendTaskItemStatus.FAILED)
                 .map(SendTaskItemVO::targetNickname)
@@ -206,13 +207,34 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
                     finishCancelled(state);
                     return;
                 }
-                if (state.nextTargetIndex >= state.targets.size()) {
+                if (state.nextTargetIndex < state.targets.size()) {
+                    target = state.targets.get(state.nextTargetIndex);
+                } else if (state.pendingRetries.isEmpty()) {
                     finishNormally(state);
                     return;
+                } else {
+                    var next = state.pendingRetries.entrySet().stream().min(Map.Entry.comparingByValue()).orElseThrow();
+                    if (next.getValue() > state.retryRound) {
+                        state.retryRound = next.getValue();
+                        if (state.retryRound == 1) continue;
+                        state.detail = "10 秒后开始第 " + state.retryRound + "/2 轮失败补发";
+                        persist(state);
+                        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+                        try {
+                            while (!state.cancelRequested && System.nanoTime() < deadline) {
+                                state.wait(Math.max(1, (deadline - System.nanoTime()) / 1_000_000));
+                            }
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                            state.cancelRequested = true;
+                        }
+                        continue;
+                    }
+                    target = next.getKey();
                 }
-                target = state.targets.get(state.nextTargetIndex);
                 state.currentTarget = target;
-                state.detail = "正在处理好友：" + target;
+                state.detail = state.retryRound == 0 ? "正在处理好友：" + target
+                        : "第 " + state.retryRound + "/2 轮补发：" + target;
                 persist(state);
             }
 
@@ -222,23 +244,19 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
                 completeTarget(state, new SendTaskItemVO(
                         target,
                         SendTaskItemStatus.SKIPPED_ALREADY_SENT,
-                        "今日已经确认发送成功，本次自动跳过",
+                        "今日已有成功发送记录，本次自动跳过",
                         now()));
                 waitBetweenTargets(state);
                 continue;
             }
 
             try {
-                SendReceiptVO receipt = executeTargetWithLoginRecovery(state, target);
+                String sentAt = executeTargetWithLoginRecovery(state, target);
                 if (state.sendMessage) {
-                    String sentAt = now();
-                    historyMapper.record(new SendHistoryRecordEntity(
-                            state.taskId, target, state.message, sentAt));
                     completeTarget(state, new SendTaskItemVO(
                             target,
                             SendTaskItemStatus.SENT,
-                            "服务端回执和己方消息气泡均已确认，状态码："
-                                    + receipt.httpStatus(),
+                            "抖音已接受发送请求，已记入发送历史",
                             sentAt));
                 } else {
                     completeTarget(state, new SendTaskItemVO(
@@ -255,15 +273,16 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
                         ? "处理失败，未返回具体原因"
                         : error.getMessage();
                 completeTarget(state, new SendTaskItemVO(
-                        target, SendTaskItemStatus.FAILED, detail, now()));
+                        target, SendTaskItemStatus.FAILED, detail, now()),
+                        state.sendMessage && error instanceof TiktokCreatorClient.RetryableRejection);
             }
             waitBetweenTargets(state);
         }
     }
 
-    private SendReceiptVO executeTargetWithLoginRecovery(TaskState state, String target) {
+    private String executeTargetWithLoginRecovery(TaskState state, String target) {
         try {
-            return executeTarget(target, state.message, state.sendMessage);
+            return executeTarget(state, target);
         } catch (RiskVerificationRequiredException error) {
             markWaitingForVerification(state);
             if (!waitForRiskVerification()) {
@@ -271,7 +290,7 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
                         "身份验证未在 " + configuration.getLoginTimeout().toMinutes() + " 分钟内完成");
             }
             markRunningAfterVerification(state);
-            return executeTarget(target, state.message, state.sendMessage);
+            return executeTarget(state, target);
         } catch (LoginRequiredException error) {
             loginExpiryEmailNotifier.notifyLoginExpired();
             markWaitingForLogin(state);
@@ -283,19 +302,24 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
             }
             markRunningAfterLogin(state);
             loginExpiryEmailNotifier.markLoginRecovered();
-            return executeTarget(target, state.message, state.sendMessage);
+            return executeTarget(state, target);
         }
     }
 
-    private SendReceiptVO executeTarget(String target, String message, boolean sendMessage) {
+    private String executeTarget(TaskState state, String target) {
         try (SingleUserProfileGuard.Lease ignored =
                      profileGuard.acquire(Duration.ofMinutes(1))) {
             return browserRuntime.execute(page -> {
+                var cached = friendListMapper.load();
                 TiktokCreatorClient creator = new TiktokCreatorClient(
-                        page, configuration, receiptParser);
+                        page, configuration, receiptParser, cached.friends());
                 creator.requireAuthentication();
-                creator.selectFriend(target, conversationTypeOf(target));
-                return sendMessage ? creator.sendAndConfirm(message) : null;
+                creator.selectFriend(target, cached.conversationTypes().getOrDefault(target, ConversationType.FRIEND));
+                if (!state.sendMessage) return null;
+                creator.sendAndConfirm(state.message);
+                String sentAt = now();
+                historyMapper.record(new SendHistoryRecordEntity(state.taskId, target, state.message, sentAt));
+                return sentAt;
             });
         }
     }
@@ -330,9 +354,22 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
     }
 
     private void completeTarget(TaskState state, SendTaskItemVO result) {
+        completeTarget(state, result, false);
+    }
+
+    private void completeTarget(TaskState state, SendTaskItemVO result, boolean retryable) {
         synchronized (state) {
-            state.results.add(result);
-            state.nextTargetIndex++;
+            String target = result.targetNickname();
+            state.pendingRetries.remove(target);
+            if (retryable && state.retryRound < 2) {
+                state.pendingRetries.put(target, state.retryRound + 1);
+            }
+            if (state.retryRound == 0) {
+                state.results.add(result);
+                state.nextTargetIndex++;
+            } else {
+                state.results.set(state.targets.indexOf(target), result);
+            }
             state.currentTarget = "";
             state.detail = "已完成 " + state.results.size() + "/" + state.targets.size();
             persist(state);
@@ -430,7 +467,8 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
 
     private void waitBetweenTargets(TaskState state) {
         synchronized (state) {
-            if (state.cancelRequested || state.nextTargetIndex >= state.targets.size()) {
+            if (state.cancelRequested || (state.nextTargetIndex >= state.targets.size()
+                    && !state.pendingRetries.containsValue(state.retryRound))) {
                 return;
             }
         }
@@ -494,6 +532,8 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
         private boolean sendMessage;
         private List<String> targets;
         private int nextTargetIndex;
+        private final Map<String, Integer> pendingRetries = new LinkedHashMap<>();
+        private int retryRound;
         private List<SendTaskItemVO> results;
         private String createdAt;
         private String startedAt;
@@ -530,6 +570,7 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
             state.sendMessage = entity.sendMessage();
             state.targets = List.copyOf(entity.targets());
             state.nextTargetIndex = entity.nextTargetIndex();
+            state.pendingRetries.putAll(entity.pendingRetries());
             state.results = entity.results().stream()
                     .map(result -> new SendTaskItemVO(
                             result.targetNickname(),
@@ -560,7 +601,7 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
                     view.targets(), view.nextTargetIndex(), view.total(), view.completed(),
                     view.succeeded(), view.failed(), view.skipped(), view.currentTarget(),
                     persistedResults, view.createdAt(), view.startedAt(), view.finishedAt(),
-                    view.cancelRequested(), view.detail());
+                    view.cancelRequested(), view.detail(), pendingRetries);
         }
 
         private SendTaskVO snapshot() {
