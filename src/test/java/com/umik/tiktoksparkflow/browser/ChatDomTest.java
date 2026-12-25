@@ -336,7 +336,19 @@ class ChatDomTest {
                     }
                     </script>
                     """;
-            String virtualList = fixture.replace("<button role=\"tab\">朋友私信</button>", "") + """
+            // 服务器新版将两种头像都包在 span 内，头像列也能命中旧版宽泛的行选择器。
+            String wrapped = fixture + """
+                    <style>.conversationItem-left {width:40px;height:40px}</style>
+                    <script>
+                      for (const left of document.querySelectorAll('.item-left')) {
+                        left.className = 'conversationItem-left';
+                        const span = document.createElement('span');
+                        span.append(left.firstElementChild);
+                        left.append(span);
+                      }
+                    </script>
+                    """;
+            String virtualList = wrapped.replace("<button role=\"tab\">朋友私信</button>", "") + """
                     <style>
                       .conversationList {height:892px; overflow-y:auto}
                       #rows {position:relative; height:2814px}
@@ -371,6 +383,11 @@ class ChatDomTest {
                 assertEquals("联系人" + (i + 1), rows.get(i).name());
                 assertEquals("https://img.invalid/avatar/" + (i + 1), rows.get(i).avatar());
             }
+            page.setContent(wrapped);
+            assertEquals(31, page.locator(".conversationItem-left > span").count());
+            assertEquals(rows.stream().map(ChatDom.Row::name).toList(),
+                    dom.snapshot().stream().map(ChatDom.Row::name).toList());
+            assertEquals(31, dom.entries().count());
             var client = new TiktokCreatorClient(page, new TiktokSenderConfiguration(), new SendReceiptParser());
             client.selectFriend("联系人15", ConversationType.FRIEND);
             assertEquals("联系人15", page.locator("header").innerText());

@@ -27,7 +27,9 @@ final class ChatDom {
             + "[class*='conversation-name' i], [class*='session-name' i], [class*='item-title' i]";
     private static final List<String> ROWS = List.of(
             // 标题与头像分属两个直接子列。限制层级，避免把虚拟列表的外层容器也计作会话。
-            "div[class*='item' i]:visible:has(> div > div[class*='avatar' i], > div > img)"
+            // 头像可能直接放在左列，也可能包在 span 内。优先匹配整行，避免把头像列当成会话。
+            "div[class*='item' i]:visible:has(> div > div[class*='avatar' i], > div > img,"
+                    + " > div > span > div[class*='avatar' i], > div > span > img)"
                     + ":has(> div > div[class*='title' i] > div[class*='title' i])",
             "[class*='semi-list-item-body']:visible:has([class*='item-header-name'])",
             ":is([data-e2e*='conversation-item'], [data-testid*='conversation-item'], "
