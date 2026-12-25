@@ -17,7 +17,7 @@ import {
 } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox, ElNotification } from 'element-plus'
 
-const phase = ref('login')
+const phase = ref('booting')
 const login = ref({ status: 'NOT_INITIALIZED', detail: '正在检查本地浏览器资料' })
 const qrImage = ref('')
 const friends = ref([])
@@ -111,13 +111,19 @@ async function request(path, options = {}) {
   return body.data
 }
 
+async function enterWorkspace() {
+  stopLoginPolling()
+  qrImage.value = ''
+  browserMonitorVisible.value = false
+  phase.value = 'workspace'
+  await loadWorkspace()
+}
+
 async function refreshLoginStatus() {
   try {
     login.value = await request('/api/session/status')
     if (login.value.status === 'LOGGED_IN') {
-      phase.value = 'workspace'
-      stopLoginPolling()
-      await loadWorkspace()
+      await enterWorkspace()
       return
     }
     phase.value = 'login'
@@ -178,8 +184,8 @@ async function refreshQr() {
     }
     login.value = { status: data.status, detail: data.detail }
     if (data.status === 'LOGGED_IN') {
-      qrImage.value = ''
-      await refreshLoginStatus()
+      // 按需模式下，二维码接口返回成功时浏览器可能已关闭，不要重新启动它验证一次。
+      await enterWorkspace()
       return
     }
     if (data.imageData) qrImage.value = data.imageData

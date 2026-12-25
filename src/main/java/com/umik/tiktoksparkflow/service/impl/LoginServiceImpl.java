@@ -67,6 +67,7 @@ public class LoginServiceImpl implements LoginService {
         try {
             LoginQrVO result = browserRuntime.executeForLogin(page -> client(page).captureLoginQr());
             if (result.status() == LoginStatus.LOGGED_IN) {
+                loginExpiryEmailNotifier.markLoginRecovered();
                 browserRuntime.releaseLoginSession();
             }
             return result;

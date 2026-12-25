@@ -22,6 +22,29 @@ import static org.mockito.Mockito.*;
 @EnabledIfSystemProperty(named = "chat.dom.test", matches = "true")
 class ChatDomTest {
     @Test
+    void pollingKeepsRedirectedLoginPageUntilWorkspaceAppears() {
+        try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
+            var page = browser.newPage();
+            var loads = new java.util.concurrent.atomic.AtomicInteger();
+            page.route("**/*", route -> {
+                loads.incrementAndGet();
+                route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8")
+                        .setBody("<button role='tab'>好友</button><div class='login-img-code-wrapper'>"
+                                + "<span>扫码登录</span><canvas width='150' height='150'></canvas></div>"));
+            });
+            page.navigate("https://login.invalid/redirect");
+            var client = new TiktokCreatorClient(page, new TiktokSenderConfiguration(), new SendReceiptParser());
+            assertFalse(client.checkAuthentication());
+            assertFalse(client.captureLoginQr().imageData().isBlank());
+            page.locator("span").evaluate("el => el.textContent = '已扫码，请在手机上确认'");
+            assertFalse(client.captureLoginQr().loggedIn());
+            page.setContent("<button role='tab'>群消息</button>");
+            assertTrue(client.captureLoginQr().loggedIn());
+            assertEquals(1, loads.get());
+        }
+    }
+
+    @Test
     void opensUnlabelledSmileBesideSendArrowOnly() {
         try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
             var page = browser.newPage();

@@ -72,6 +72,7 @@ public final class TiktokCreatorClient {
 
     public boolean checkAuthentication() {
         requireNoRiskVerification();
+        if (loginPromptVisible()) return false;
         if (workspaceVisible()) {
             return true;
         }
@@ -115,20 +116,28 @@ public final class TiktokCreatorClient {
         return waitForWorkspace(properties.getLoginTimeout(), true);
     }
 
-    /**
-     * 返回当前登录二维码截图。调用方应短轮询该方法，以跟随网页自动刷新的二维码。
-     */
+    private boolean loginPromptVisible() {
+        if (page.locator(".login-img-code-wrapper:visible, [class*='login-img-code']:visible").count() > 0
+                || riskVerificationVisible()) return true;
+        return !page.url().startsWith(CHAT_URL)
+                && page.getByText(java.util.regex.Pattern.compile("^(扫码登录|扫码成功|已扫码|请在手机上确认)"))
+                        .and(page.locator(":visible")).count() > 0;
+    }
+
+    /** 读取当前二维码，保留正在进行的扫码登录。 */
     public LoginQrVO captureLoginQr() {
-        if (workspaceVisible()) {
+        boolean inLoginFlow = loginPromptVisible();
+        if (!inLoginFlow && workspaceVisible()) {
             return new LoginQrVO(LoginStatus.LOGGED_IN, "", "浏览器页面已确认登录有效");
         }
-        if (!page.url().startsWith(CHAT_URL)) {
+        // 抖音可能将私信页重定向到扫码页。轮询时保留该页和手机确认中的扫码状态。
+        if (!inLoginFlow && !page.url().startsWith(CHAT_URL)) {
             navigateToChat();
         }
 
         long deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
         while (System.nanoTime() < deadline) {
-            if (workspaceVisible()) {
+            if (!loginPromptVisible() && workspaceVisible()) {
                 return new LoginQrVO(LoginStatus.LOGGED_IN, "", "二维码登录成功，浏览器资料已保存");
             }
             // 只接受具有“二维码”或二维码容器标记的元素。
@@ -260,11 +269,13 @@ public final class TiktokCreatorClient {
         long deadline = System.nanoTime() + timeout.toNanos();
         long nextReloadAt = 0;
         while (System.nanoTime() < deadline) {
-            if (workspaceVisible()) {
+            boolean inLoginFlow = loginPromptVisible();
+            if (inLoginFlow && !revisitChat) return false;
+            if (!inLoginFlow && workspaceVisible()) {
                 return true;
             }
             long now = System.nanoTime();
-            if (revisitChat && now >= nextReloadAt) {
+            if (revisitChat && !inLoginFlow && now >= nextReloadAt) {
                 try {
                     navigateToChat();
                 } catch (RuntimeException ignored) {
