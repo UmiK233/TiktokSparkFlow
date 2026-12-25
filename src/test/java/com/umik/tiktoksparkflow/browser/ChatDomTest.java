@@ -61,6 +61,12 @@ class ChatDomTest {
             assertFalse(client.captureLoginQr().imageData().isBlank());
             page.locator("span").evaluate("el => el.textContent = '已扫码，请在手机上确认'");
             assertFalse(client.captureLoginQr().loggedIn());
+            page.locator("canvas").evaluate("el => el.remove()");
+            assertTimeout(java.time.Duration.ofSeconds(2), () -> {
+                var waiting = client.captureLoginQr();
+                assertFalse(waiting.loggedIn());
+                assertTrue(waiting.imageData().isBlank());
+            });
             page.setContent("<button role='tab'>群消息</button>");
             assertTrue(client.captureLoginQr().loggedIn());
             assertEquals(1, loads.get());

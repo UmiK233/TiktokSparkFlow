@@ -16,6 +16,8 @@ import org.springframework.stereotype.Service;
 import java.nio.file.Files;
 import java.io.IOException;
 import java.util.Comparator;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 public class LoginServiceImpl implements LoginService {
@@ -39,8 +41,27 @@ public class LoginServiceImpl implements LoginService {
         this.loginExpiryEmailNotifier = loginExpiryEmailNotifier;
     }
 
+    // 刷新页面不会取消服务端的 Playwright 操作。仅合并进行中的检查，不缓存登录结果。
+    private final AtomicReference<CompletableFuture<LoginStatusVO>> checking = new AtomicReference<>();
+
     @Override
     public LoginStatusVO status() {
+        var current = new CompletableFuture<LoginStatusVO>();
+        var pending = checking.compareAndExchange(null, current);
+        if (pending != null) return pending.join();
+        try {
+            var result = checkStatus();
+            current.complete(result);
+            return result;
+        } catch (RuntimeException | Error error) {
+            current.completeExceptionally(error);
+            throw error;
+        } finally {
+            checking.compareAndSet(current, null);
+        }
+    }
+
+    private LoginStatusVO checkStatus() {
         if (!Files.isDirectory(configuration.profilePath())) {
             return result(LoginStatus.NOT_INITIALIZED, "本地浏览器资料不存在，请扫码登录");
         }
@@ -61,6 +82,11 @@ public class LoginServiceImpl implements LoginService {
 
     @Override
     public LoginQrVO qr() {
+        var pending = checking.get();
+        if (pending != null) {
+            var status = pending.join();
+            if (status.loggedIn()) return new LoginQrVO(status.status(), "", status.detail());
+        }
         // BrowserRuntime 会把全部 Playwright 操作串行放到同一线程执行。
         // 二维码读取不再抢占 Profile 锁，避免状态检查或发送任务短暂持锁时
         // 连续返回 BUSY，前端只需等待当前页面操作结束即可获取二维码。

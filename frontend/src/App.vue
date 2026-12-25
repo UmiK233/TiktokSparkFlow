@@ -200,7 +200,7 @@ async function refreshQr() {
 function startLoginPolling() {
   stopLoginPolling()
   refreshQr()
-  qrTimer = window.setInterval(refreshQr, 3500)
+  qrTimer = window.setInterval(refreshQr, 1500)
 }
 
 function stopLoginPolling() {

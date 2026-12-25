@@ -133,56 +133,21 @@ public final class TiktokCreatorClient {
             navigateToChat();
         }
 
-        long deadline = System.nanoTime() + Duration.ofSeconds(8).toNanos();
-        while (System.nanoTime() < deadline) {
-            if (!loginPromptVisible() && workspaceVisible()) {
-                return new LoginQrVO(LoginStatus.LOGGED_IN, "", "二维码登录成功，浏览器资料已保存");
-            }
-            // 只接受具有“二维码”或二维码容器标记的元素。
-            // 登录页中也有作品发布宣传卡片，不能把任意方形图片当作二维码。
-            for (String selector : LOGIN_QR_SELECTORS) {
-                try {
-                    Locator qrImage = page.locator(selector).first();
-                    if (isQrCandidate(qrImage, true)) {
-                        return loginQrResult(qrImage);
-                    }
-                } catch (RuntimeException ignored) {
-                    // 页面刷新二维码期间节点可能短暂失效，继续尝试其他定位方式。
-                }
-            }
-            LoginQrVO nearbyQr = captureQrNearLoginTab();
-            if (nearbyQr != null) {
-                return nearbyQr;
-            }
-            page.waitForTimeout(250);
-        }
-        return new LoginQrVO(LoginStatus.LOGIN_REQUIRED, "", "正在加载登录二维码，请稍后重试");
-    }
-
-    /**
-     * 登录页也会出现作品发布等宣传卡片，其中的图标同样可能是方形。
-     * 因此先以“扫码登录”标题为锚点，只从同一登录卡片中查找带明确标记的二维码。
-     */
-    private LoginQrVO captureQrNearLoginTab() {
+        // 每轮只读取一次。合并查询，避免逐个查找不存在的二维码时阻塞浏览器线程。
         try {
-            Locator loginTab = page.getByText("扫码登录").first();
-            if (loginTab.count() == 0 || !loginTab.isVisible()) {
-                return null;
-            }
-            Locator scope = loginTab;
-            for (int level = 0; level < 3; level++) {
-                scope = scope.locator("xpath=..");
-                for (String selector : LOGIN_QR_SELECTORS) {
-                    Locator qrImage = scope.locator(selector).first();
-                    if (isQrCandidate(qrImage, true)) {
-                        return loginQrResult(qrImage);
-                    }
-                }
+            Locator candidates = page.locator(String.join(", ", LOGIN_QR_SELECTORS));
+            int count = candidates.count();
+            for (int i = 0; i < count; i++) {
+                Locator candidate = candidates.nth(i);
+                if (isQrCandidate(candidate, true)) return loginQrResult(candidate);
             }
         } catch (RuntimeException ignored) {
-            // 页面跳转或二维码刷新期间由下一轮轮询继续处理。
+            // 扫码跳转或二维码刷新可能导致元素失效。
         }
-        return null;
+        if (!loginPromptVisible() && workspaceVisible()) {
+            return new LoginQrVO(LoginStatus.LOGGED_IN, "", "二维码登录成功，浏览器资料已保存");
+        }
+        return new LoginQrVO(LoginStatus.LOGIN_REQUIRED, "", "正在加载登录二维码，请稍后重试");
     }
 
     private boolean isQrCandidate(Locator candidate, boolean requireQrLikeShape) {
