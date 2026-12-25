@@ -194,7 +194,9 @@ class ChatDomTest {
                     runtime, mock(FriendSelectionMapper.class), friends, history, settings);
             assertFalse(service.send(new SendCommand("小明", "", false)).sent());
             for (String message : java.util.List.of("reject", "error", "timeout")) {
-                assertThrows(IllegalStateException.class, () -> service.send(new SendCommand("小明", message, true)));
+                var error = assertThrows(IllegalStateException.class,
+                        () -> service.send(new SendCommand("小明", message, true)));
+                if ("timeout".equals(message)) assertTrue(error.getMessage().contains("等待抖音回执超时"));
             }
             assertTrue(history.records(history.today()).isEmpty());
             var sent = service.send(new SendCommand("小明", "ok", true));

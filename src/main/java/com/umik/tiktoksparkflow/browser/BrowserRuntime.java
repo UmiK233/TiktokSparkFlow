@@ -39,6 +39,27 @@ public class BrowserRuntime implements DisposableBean {
         this.runtimeSettingsMapper = runtimeSettingsMapper;
     }
 
+    @EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
+    public void startMonitorBrowser() {
+        if (!Boolean.parseBoolean(System.getenv("TIKTOK_DOCKER_MONITOR"))) return;
+        browserThread.execute(() -> {
+            try {
+                if (openBrowserOnlyForTasks() || runtimeSettingsMapper.load()
+                        .map(settings -> Boolean.TRUE.equals(settings.headless())).orElse(false)) return;
+                Page page = currentPage();
+                if ("about:blank".equals(page.url())) {
+                    page.navigate(TiktokCreatorClient.CHAT_URL, new Page.NavigateOptions()
+                            .setWaitUntil(com.microsoft.playwright.options.WaitUntilState.COMMIT)
+                            .setTimeout(15000));
+                }
+                org.slf4j.LoggerFactory.getLogger(BrowserRuntime.class).info("常驻监控浏览器已启动");
+            } catch (RuntimeException error) {
+                org.slf4j.LoggerFactory.getLogger(BrowserRuntime.class).warn(
+                        "常驻浏览器初始化异常，下次操作时重试：{}", error.getClass().getSimpleName());
+            }
+        });
+    }
+
     public <T> T execute(Function<Page, T> operation) {
         Future<T> future = browserThread.submit(() -> {
             try {
@@ -172,6 +193,7 @@ public class BrowserRuntime implements DisposableBean {
             loginSessionRetained = false;
             closeSession();
         });
+        startMonitorBrowser();
         try {
             future.get();
         } catch (InterruptedException error) {

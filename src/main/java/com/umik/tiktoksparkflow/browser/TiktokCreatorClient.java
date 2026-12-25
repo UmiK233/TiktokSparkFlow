@@ -28,7 +28,7 @@ import java.util.List;
 public final class TiktokCreatorClient {
     public static final String NATIVE_SPARK = "【抖音原生大火花】";
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(TiktokCreatorClient.class);
-    private static final String CHAT_URL =
+    static final String CHAT_URL =
             "https://creator.douyin.com/creator-micro/data/following/chat";
     private final ChatDom dom;
     private boolean openedChatForAuthentication;
@@ -512,13 +512,23 @@ public final class TiktokCreatorClient {
 
     private SendReceiptVO submitWithReceipt(Runnable submit) {
         Response response;
+        var actionTimedOut = new java.util.concurrent.atomic.AtomicBoolean();
         try {
             response = page.waitForResponse(
                     item -> "POST".equalsIgnoreCase(item.request().method())
                             && item.url().contains("/v1/message/send"),
-                    submit);
+                    () -> {
+                        try {
+                            submit.run();
+                        } catch (com.microsoft.playwright.TimeoutError timeout) {
+                            // 点击可能已经发出了请求。保留当前监听，不重复点击。
+                            actionTimedOut.set(true);
+                        }
+                    });
         } catch (com.microsoft.playwright.TimeoutError error) {
-            throw new IllegalStateException("发送或等待抖音回执超时，未写入成功记录", error);
+            String reason = actionTimedOut.get() ? "发送操作超时且未收到抖音回执" : "等待抖音回执超时";
+            log.warn("{}，发送结果未确认", reason);
+            throw new IllegalStateException(reason + "，未写入成功记录", error);
         }
         SendReceiptVO receipt = receiptParser.parse(response);
         log.info("抖音发送回执 HTTP={}，接受={}", receipt.httpStatus(), receipt.accepted());

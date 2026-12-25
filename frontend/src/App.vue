@@ -61,12 +61,15 @@ const runtimeSettings = ref({
 })
 const savedHeadlessMode = ref(null)
 const savedOnDemand = ref(null)
-const canMonitor = computed(() => savedOnDemand.value === true)
+const dockerMonitor = import.meta.env.VITE_DOCKER_MONITOR === 'true'
+const canMonitor = computed(() => savedOnDemand.value !== null && !savedHeadlessMode.value
+  && (dockerMonitor || savedOnDemand.value))
 const monitorHint = computed(() => savedOnDemand.value === null
   ? '正在读取浏览器运行配置…'
-  : '当前为常驻浏览器模式，监控页不显示画面。')
+  : savedHeadlessMode.value ? '当前为无头模式，请切换到有头运行后查看浏览器。'
+    : '当前为本地常驻模式，请直接操作 Chromium 窗口。')
 
-watch(savedOnDemand, enabled => {
+watch(canMonitor, enabled => {
   if (enabled) return
   browserMonitorVisible.value = false
   floatingMonitorVisible.value = false
@@ -364,6 +367,9 @@ async function testDailyTask() {
 }
 
 const retryingTask = ref('')
+const failureTask = ref(null)
+const failedItems = computed(() => failureTask.value?.results?.filter(item => item.status === 'FAILED') ?? [])
+const unconfirmed = item => /发送或等待抖音回执超时|发送操作超时|等待抖音回执超时/.test(item.detail)
 const taskActive = task => ['PENDING', 'RUNNING', 'WAITING_FOR_LOGIN', 'WAITING_FOR_VERIFICATION'].includes(task.status)
 
 async function retryFailed(task) {
@@ -548,7 +554,7 @@ onBeforeUnmount(() => {
         <p>打开抖音 App，点击右上角扫一扫</p>
         <el-button plain :icon="Refresh" @click="refreshQr">刷新二维码</el-button>
       </div>
-      <div v-if="savedOnDemand" class="login-monitor-card">
+      <div v-if="canMonitor" class="login-monitor-card">
         <div>
           <strong>浏览器实时画面</strong>
           <span>扫码时可在实时画面中操作浏览器。</span>
@@ -682,7 +688,12 @@ onBeforeUnmount(() => {
             <el-table-column prop="startedAt" label="开始发送" min-width="180"><template #default="scope">{{ scope.row.startedAt || '-' }}</template></el-table-column>
             <el-table-column label="进度" width="110"><template #default="scope">{{ scope.row.completed }}/{{ scope.row.total }}</template></el-table-column>
             <el-table-column label="状态" width="140"><template #default="scope"><el-tag :type="taskType(scope.row.status)" effect="plain">{{ scope.row.status }}</el-tag></template></el-table-column>
-            <el-table-column label="失败" width="75" prop="failed" />
+            <el-table-column label="失败" width="105">
+              <template #default="{ row }">
+                <el-button v-if="row.failed" link type="danger" @click="failureTask = row">{{ row.failed }} · 详情</el-button>
+                <span v-else>0</span>
+              </template>
+            </el-table-column>
             <el-table-column label="操作" fixed="right" width="145">
               <template #default="{ row }">
                 <el-button v-if="row.failed && !taskActive(row)" link type="primary"
@@ -741,7 +752,7 @@ onBeforeUnmount(() => {
             </el-form-item>
             <el-form-item label="浏览器生命周期">
               <el-switch v-model="runtimeSettings.openBrowserOnlyForTasks" active-text="仅执行任务时打开" inactive-text="常驻浏览器" />
-              <div class="form-hint">仅执行任务时打开会在发送任务结束后关闭 Chromium；查看登录状态、扫码和同步好友时也会按需启动并在操作完成后关闭。切换后立即生效。</div>
+              <div class="form-hint">Docker 中选择有头运行和常驻浏览器，即可在任务结束后继续查看和操作浏览器。按需模式会在操作完成后关闭 Chromium。</div>
             </el-form-item>
             <el-form-item label="登录失效提醒邮箱">
               <el-input v-model="runtimeSettings.loginExpiryNotificationEmail" placeholder="name@example.com" maxlength="254" />
@@ -790,6 +801,21 @@ onBeforeUnmount(() => {
         <el-button :loading="individualAction === 'check'" :disabled="individualAction === 'send'" @click="sendIndividually(false)">仅检查会话</el-button>
         <el-button type="primary" :loading="individualAction === 'send'" :disabled="individualAction === 'check'" @click="sendIndividually(true)">确认发送</el-button>
       </template>
+    </el-dialog>
+
+    <el-dialog :model-value="!!failureTask" @close="failureTask = null" title="发送任务详情" width="min(760px, 94vw)">
+      <el-alert v-if="failedItems.some(unconfirmed)" type="warning" :closable="false"
+        title="回执超时的消息可能已经发出。请先核对聊天记录，再决定是否重试。" />
+      <el-table :data="failedItems" max-height="420">
+        <el-table-column prop="targetNickname" label="好友" min-width="120" />
+        <el-table-column prop="completedAt" label="处理时间" width="174" />
+        <el-table-column label="原因" min-width="230">
+          <template #default="{ row }">
+            <el-tag v-if="unconfirmed(row)" type="warning">发送结果未确认</el-tag>
+            {{ row.detail }}
+          </template>
+        </el-table-column>
+      </el-table>
     </el-dialog>
 
     <el-dialog v-model="browserMonitorVisible" title="浏览器实时画面" width="min(1280px, 92vw)" draggable destroy-on-close>

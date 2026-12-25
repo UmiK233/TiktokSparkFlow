@@ -9,6 +9,7 @@ RUN npm ci
 
 COPY . .
 
+ENV VITE_DOCKER_MONITOR=true
 RUN npm run build
 
 # 运行阶段
