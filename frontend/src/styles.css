@@ -104,7 +104,7 @@ nav .el-icon { font-size: 17px; }
 .content .panel { border-radius: 20px; }
 .right-column { gap: 16px; }
 .friend-list { display: grid; grid-template-columns: minmax(0,1fr); gap: 2px; }
-.friend-list .friend-row { min-width: 0; padding: 9px 12px; gap: 12px; }
+.friend-list .friend-row { cursor: pointer; min-width: 0; padding: 9px 12px; gap: 12px; }
 .friend-row.picked { background: #f5f2ff; border-radius: 13px; }
 .friend-row .el-checkbox { margin: 0; flex-shrink: 0; }
 .friend-row .el-tag { flex-shrink: 0; }

@@ -620,12 +620,13 @@ onBeforeUnmount(() => {
             <el-scrollbar v-else height="clamp(360px, 100dvh - 420px, 800px)">
               <el-empty v-if="!filteredFriends.length" description="没有找到匹配的好友" />
               <div class="friend-list">
-                <div v-for="name in filteredFriends" :key="name" class="friend-row" :class="{ picked: isSelected(name) }">
-                  <el-checkbox :aria-label="`为 ${name} 续火花`" :model-value="isSelected(name)" @change="toggleFriend(name, $event)" />
+                <div v-for="name in filteredFriends" :key="name" class="friend-row"
+                  :class="{ picked: isSelected(name) }" @click="toggleFriend(name, !isSelected(name))">
+                  <el-checkbox :aria-label="`为 ${name} 续火花`" :model-value="isSelected(name)" @click.stop @change="toggleFriend(name, $event)" />
                   <el-avatar v-if="avatarUrls[name]" :src="avatarUrls[name]" class="friend-avatar" />
                   <div v-else class="friend-avatar">{{ name.slice(0, 1) }}</div>
                   <span class="nickname" :title="name">{{ name }}</span><el-tag v-if="conversationTypes[name] === 'GROUP'" size="small" :type="conversationTypeTag(name)" effect="plain">{{ conversationTypeLabel(name) }}</el-tag>
-                  <el-button link @click="openIndividualSend(name)">单独发送</el-button>
+                  <el-button link @click.stop="openIndividualSend(name)">单独发送</el-button>
                 </div>
               </div>
             </el-scrollbar>
