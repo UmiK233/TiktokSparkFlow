@@ -36,6 +36,60 @@ import static org.mockito.Mockito.when;
 class SendTaskServiceImplTest {
     @Test
     @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "chat.dom.test", matches = "true")
+    void groupSparkDryRunChecksPickerWithoutSending(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
+        var config = new TiktokSenderConfiguration();
+        config.setProfileDir(dir.toString());
+        var settings = mock(com.umik.tiktoksparkflow.entity.RuntimeSettingsEntity.class);
+        when(settings.headless()).thenReturn(true);
+        when(settings.openBrowserOnlyForTasks()).thenReturn(true);
+        var mapper = mock(com.umik.tiktoksparkflow.mapper.RuntimeSettingsMapper.class);
+        when(mapper.load()).thenReturn(java.util.Optional.of(settings));
+        var runtime = new BrowserRuntime(config, mapper);
+        var selection = mock(FriendSelectionMapper.class);
+        when(selection.load()).thenReturn(new FriendSelectionEntity(List.of("测试群")));
+        var friends = mock(FriendListMapper.class);
+        when(friends.load()).thenReturn(new com.umik.tiktoksparkflow.entity.FriendListEntity(
+                List.of("测试群"), java.util.Map.of(), java.util.Map.of("测试群",
+                com.umik.tiktoksparkflow.enums.ConversationType.GROUP), ""));
+        var history = mock(SendHistoryMapper.class);
+        var tasks = new SendTaskServiceImpl(config, new SendReceiptParser(), new SingleUserProfileGuard(),
+                runtime, selection, friends, mock(SendTaskMapper.class), history,
+                mock(RuntimeSettingsService.class), mock(LoginExpiryEmailNotifier.class));
+        try (var lease = runtime.retainForTask()) {
+            runtime.execute(page -> {
+                page.route("**/*", route -> route.abort());
+                page.setContent("""
+                        <button role="tab">群消息</button>
+                        <aside><div class="sessionItem"><img><span class="displayName">测试群</span></div></aside>
+                        <main><header>测试群（8）</header><footer><textarea placeholder="输入消息"></textarea>
+                          <button aria-label="表情" onclick="picker.hidden=false;document.title='opened'">表情</button>
+                        </footer></main>
+                        <div id="pc-im-popup-container">
+                          <div id="picker" class="semi-modal-wrap" hidden style="position:fixed;inset:80px 0 0 80px"
+                               onclick="if(event.target===this)this.hidden=true">
+                            <div class="emoji-panel" style="margin:100px">
+                              <button title="续火花" onclick="document.title='sent'">火</button>
+                            </div>
+                          </div>
+                        </div>
+                        """);
+                return null;
+            });
+            var task = tasks.create(new BulkSendCommand(
+                    com.umik.tiktoksparkflow.browser.TiktokCreatorClient.NATIVE_SPARK, false));
+            var result = awaitTerminal(tasks, task.taskId(), 12);
+            assertEquals(SendTaskStatus.COMPLETED, result.status());
+            assertEquals("opened", runtime.execute(page -> page.title()));
+            assertEquals(Boolean.FALSE, runtime.execute(page -> page.locator("#picker").isVisible()));
+            verify(history, never()).record(any());
+        } finally {
+            tasks.destroy();
+            runtime.destroy();
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "chat.dom.test", matches = "true")
     void qrCanBeReadWhileTaskIsWaitingForLogin(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir)
             throws Exception {
         var config = new TiktokSenderConfiguration();

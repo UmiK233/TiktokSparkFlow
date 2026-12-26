@@ -70,13 +70,7 @@ public class SendServiceImpl implements SendService {
                 else creator.selectFriend(command.targetNickname(), type);
 
                 if (!command.sendMessage()) {
-                    if (TiktokCreatorClient.NATIVE_SPARK.equals(command.message())) {
-                        creator.checkSparkPicker();
-                        return new SendResultVO(true, false, command.targetNickname(),
-                                "已核对会话并找到原生大火花，未发送", null);
-                    }
-                    creator.checkSelectedConversation();
-                    return SendResultVO.selected(command.targetNickname());
+                    return checkOnly(creator, command.targetNickname(), command.message());
                 }
                 return submitAndRecord(creator, command.targetNickname(), command.message());
             });
@@ -113,7 +107,7 @@ public class SendServiceImpl implements SendService {
                         if (command.sendMessage()) {
                             results.add(submitAndRecord(creator, target, command.message()));
                         } else {
-                            results.add(SendResultVO.selected(target));
+                            results.add(checkOnly(creator, target, command.message()));
                         }
                     } catch (RuntimeException error) {
                         String detail = error.getMessage() == null || error.getMessage().isBlank()
@@ -129,6 +123,15 @@ public class SendServiceImpl implements SendService {
                 return BulkSendVO.from(results);
             });
         }
+    }
+
+    private SendResultVO checkOnly(TiktokCreatorClient creator, String target, String message) {
+        if (TiktokCreatorClient.NATIVE_SPARK.equals(message)) {
+            creator.checkSparkPicker();
+            return new SendResultVO(true, false, target, "已核对会话并找到原生大火花，未发送", null);
+        }
+        creator.checkSelectedConversation();
+        return SendResultVO.selected(target);
     }
 
     private SendResultVO submitAndRecord(TiktokCreatorClient creator, String target, String message) {

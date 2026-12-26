@@ -144,6 +144,25 @@ class ChatDomTest {
             page.locator("footer button").evaluate("el => el.addEventListener('click', () => document.querySelector('header').innerText='小红')");
             assertThrows(IllegalStateException.class, () -> client.sendAndConfirm(TiktokCreatorClient.NATIVE_SPARK));
             assertEquals(1, posts.get());
+
+            // 群名后有成员数，打开表情面板后仍须确认接收方。全部请求由本地路由拦截。
+            page.reload();
+            page.locator("button[role=tab]").evaluate("el => el.textContent='群消息'");
+            page.locator("header").evaluate("el => el.innerHTML='<div class=chat-title>小明（7）</div>'");
+            var dom = new ChatDom(page);
+            assertFalse(dom.matches(dom.editor(), "小明"));
+            assertTrue(dom.matches(dom.editor(), "小明", true));
+            assertFalse(dom.matches(dom.editor(), "小", true));
+            assertFalse(new ChatDom(page, java.util.List.of("小明（7）")).matches(dom.editor(), "小明", true));
+            client.selectFriend("小明", ConversationType.GROUP);
+            client.checkSparkPicker();
+            assertEquals(1, posts.get());
+            page.locator(".chat-title").evaluate("el => el.textContent='小明 (8人)'");
+            assertTrue(client.sendAndConfirm(TiktokCreatorClient.NATIVE_SPARK).accepted());
+            assertEquals(2, posts.get());
+            page.locator(".chat-title").evaluate("el => el.textContent='小明 (分群)'");
+            assertFalse(dom.matches(dom.editor(), "小明", true));
+            assertTrue(dom.matches(dom.editor(), "小明 (分群)", true));
         }
     }
 

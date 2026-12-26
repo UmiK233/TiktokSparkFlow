@@ -32,6 +32,7 @@ public final class TiktokCreatorClient {
             "https://creator.douyin.com/creator-micro/data/following/chat";
     private final ChatDom dom;
     private boolean openedChatForAuthentication;
+    private boolean selectedGroup;
     private String selectedTarget;
     private static final String FRIEND_LIST_LOADING_SELECTOR =
             "#sub-app div[class*='semi-spin']";
@@ -292,6 +293,7 @@ public final class TiktokCreatorClient {
 
     private boolean selectTargetInTab(String targetNickname, String tabText, boolean tryOtherTab) {
         selectedTarget = null;
+        new SparkPicker(page).dismissIfOpen();
         boolean defaultList = ConversationType.DEFAULT.tabText().equals(tabText)
                 || (ConversationType.FRIEND.tabText().equals(tabText) && dom.tab(tabText).count() == 0);
         boolean reuse = defaultList && firstFriendEntryVisible()
@@ -342,6 +344,7 @@ public final class TiktokCreatorClient {
             }
             if (target != null) {
                 friendEntries().nth(target.index()).click();
+                selectedGroup = ConversationType.GROUP.tabText().equals(tabText);
                 selectedTarget = targetNickname;
                 return true;
             }
@@ -485,11 +488,11 @@ public final class TiktokCreatorClient {
         }
         locateInput(target).click();
         Locator input = dom.focusedEditor();
-        if (!dom.matches(input, target) || !editorText(input).isEmpty()) {
+        if (!dom.matches(input, target, selectedGroup) || !editorText(input).isEmpty()) {
             throw new IllegalStateException("聚焦输入框后会话已变化或已有草稿，停止发送");
         }
         typeMessage(input, message);
-        if (!dom.matches(input, target) || !editorText(input).equals(TextNormalizer.normalize(message))) {
+        if (!dom.matches(input, target, selectedGroup) || !editorText(input).equals(TextNormalizer.normalize(message))) {
             throw new IllegalStateException("会话标题或输入内容发生变化，停止发送");
         }
         log.info("已核对目标会话和输入内容，准备按 Enter");
@@ -500,7 +503,7 @@ public final class TiktokCreatorClient {
         Locator spark = new SparkPicker(page).open(locateInput(target));
         requireNoRiskVerification();
         Locator input = dom.editor();
-        if (spark.count() != 1 || input.count() != 1 || !dom.matches(input, target) || !editorText(input).isEmpty()) {
+        if (spark.count() != 1 || input.count() != 1 || !dom.matches(input, target, selectedGroup) || !editorText(input).isEmpty()) {
             throw new IllegalStateException("表情面板打开后会话或输入框已变化，停止发送");
         }
         return spark;
@@ -663,11 +666,13 @@ public final class TiktokCreatorClient {
 
     public void checkSparkPicker() {
         requireNoRiskVerification();
-        Locator spark = prepareSpark(selectedTarget);
-        spark.click(new Locator.ClickOptions().setTrial(true).setTimeout(3000));
+        try {
+            Locator spark = prepareSpark(selectedTarget);
+            spark.click(new Locator.ClickOptions().setTrial(true).setTimeout(3000));
+        } finally {
+            new SparkPicker(page).dismissIfOpen();
+        }
         log.info("原生续火花已唯一定位并通过可点击性检查，未发送");
-        page.mouse().move(2, 2);
-        page.keyboard().press("Escape");
     }
 
     private Locator locateInput(String target) {
@@ -682,7 +687,7 @@ public final class TiktokCreatorClient {
             } else if (!input.isEditable()) {
                 reason = "私信输入框不可编辑";
             } else {
-                String status = dom.checkTarget(input, target);
+                String status = dom.checkTarget(input, target, selectedGroup);
                 if ("matched".equals(status)) {
                     if (!editorText(input).isEmpty()) throw new IllegalStateException("输入框已有草稿，未发送");
                     return input;

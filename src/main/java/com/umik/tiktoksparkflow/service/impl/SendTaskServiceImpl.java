@@ -262,7 +262,9 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
                     completeTarget(state, new SendTaskItemVO(
                             target,
                             SendTaskItemStatus.SELECTED,
-                            "仅选择模式，已找到并选中好友，没有发送消息",
+                            TiktokCreatorClient.NATIVE_SPARK.equals(state.message)
+                                    ? "已核对会话并找到可点击的原生大火花，未发送"
+                                    : "已选中会话，未发送",
                             now()));
                 }
             } catch (LoginRequiredException error) {
@@ -315,7 +317,10 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
                         page, configuration, receiptParser, cached.friends());
                 creator.requireAuthentication();
                 creator.selectFriend(target, cached.conversationTypes().getOrDefault(target, ConversationType.FRIEND));
-                if (!state.sendMessage) return null;
+                if (!state.sendMessage) {
+                    if (TiktokCreatorClient.NATIVE_SPARK.equals(state.message)) creator.checkSparkPicker();
+                    return null;
+                }
                 creator.sendAndConfirm(state.message);
                 String sentAt = now();
                 historyMapper.record(new SendHistoryRecordEntity(state.taskId, target, state.message, sentAt));
@@ -458,7 +463,13 @@ public class SendTaskServiceImpl implements SendTaskService, DisposableBean {
                     : SendTaskStatus.PARTIAL_FAILED;
             state.currentTarget = "";
             state.finishedAt = now();
-            state.detail = failed == 0 ? "任务执行完成" : "任务执行完成，存在失败好友";
+            if (state.sendMessage) {
+                state.detail = failed == 0 ? "任务执行完成" : "任务执行完成，存在失败会话";
+            } else {
+                state.detail = failed > 0 ? "部分会话检查未通过，未发送"
+                        : TiktokCreatorClient.NATIVE_SPARK.equals(state.message)
+                        ? "大火花检查通过，未发送" : "会话选择完成，未发送";
+            }
             persist(state);
         }
     }

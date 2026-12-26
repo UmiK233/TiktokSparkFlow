@@ -345,7 +345,7 @@ async function testDailyTask() {
     const repeat = saved.allowRepeatedSend ? '允许当天重复发送。' : '今天已成功发送的好友会跳过。'
     const detail = sendMessage
       ? `将向已保存名单中的 ${count} 个会话真实发送“${message}”。${repeat}`
-      : `将依次选择已保存名单中的 ${count} 个会话，不发送消息。`
+      : `将检查已保存名单中的 ${count} 个会话。原生大火花会检查到表情可点击，不会发送消息。`
     await ElMessageBox.confirm(detail + '本次测试不会修改每日执行时间或开关。', '立即测试每日任务', {
       confirmButtonText: sendMessage ? '确认真实发送' : '开始检查',
       cancelButtonText: '取消', type: sendMessage ? 'warning' : 'info',
@@ -683,7 +683,12 @@ onBeforeUnmount(() => {
           <el-empty v-if="!tasks.length" description="暂无发送任务" />
           <el-table v-else :data="tasks" class="task-table">
             <el-table-column prop="taskId" label="任务编号" min-width="215" />
-            <el-table-column prop="message" label="消息内容" min-width="120" />
+            <el-table-column label="消息内容" min-width="130">
+              <template #default="{ row }">
+                <el-tag v-if="row.sendMessage === false" type="info" size="small">仅检查 · 未发送</el-tag>
+                <div>{{ row.message }}</div>
+              </template>
+            </el-table-column>
             <el-table-column prop="createdAt" label="创建时间" min-width="180" />
             <el-table-column prop="startedAt" label="开始发送" min-width="180"><template #default="scope">{{ scope.row.startedAt || '-' }}</template></el-table-column>
             <el-table-column label="进度" width="110"><template #default="scope">{{ scope.row.completed }}/{{ scope.row.total }}</template></el-table-column>
@@ -741,7 +746,10 @@ onBeforeUnmount(() => {
               <div class="form-hint">按已保存的名单和发送配置执行一次。开启真实发送时，测试成功会写入发送历史。</div>
             </el-form-item>
             <el-form-item label="群发和自动发送消息"><MessageEditor v-model="runtimeSettings.message" /></el-form-item>
-            <el-form-item label="真实发送消息"><el-switch v-model="runtimeSettings.sendMessage" active-text="真实发送" inactive-text="仅选择好友" /></el-form-item>
+            <el-form-item label="每日任务发送方式">
+              <el-switch v-model="runtimeSettings.sendMessage" active-text="真实发送" inactive-text="仅检查" />
+              <div v-if="!runtimeSettings.sendMessage" class="form-hint">每日任务和「立即测试」只检查会话，不会发出消息。单独发送和一键群发仍需单独确认。</div>
+            </el-form-item>
             <el-form-item label="允许当天重复发送">
               <el-switch v-model="runtimeSettings.allowRepeatedSend" active-text="允许重复" inactive-text="当天仅一次" />
               <div class="form-hint">关闭时，同一好友当天已有成功发送记录就会自动跳过。开启后每次成功发送都会单独记录。</div>

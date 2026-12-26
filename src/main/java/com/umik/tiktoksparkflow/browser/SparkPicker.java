@@ -76,6 +76,45 @@ final class SparkPicker {
         throw new IllegalStateException("未找到输入框旁唯一的表情按钮，未发送");
     }
 
+    // 抖音的表情弹层可能忽略 Escape，透明遮罩会拦截下一次会话切换。
+    // 只关闭包含唯一火花的表情弹层，绝不点击弹窗内的操作按钮。
+    void dismissIfOpen() {
+        Locator item = spark();
+        if (item.count() != 1) return;
+        page.mouse().move(2, 2);
+        page.waitForTimeout(150);
+        if (item.count() == 0) return;
+        // 遮罩可能只覆盖私信区域，不能假设屏幕左上角也在遮罩内。
+        Object blank = item.evaluate("""
+                icon => {
+                  const wrap = icon.closest('#pc-im-popup-container .semi-modal-wrap');
+                  if (!wrap) return null;
+                  const r = wrap.getBoundingClientRect();
+                  for (const fx of [0.25, 0.5, 0.75, 0.05]) {
+                    for (const fy of [0.5, 0.25, 0.75]) {
+                      const x = Math.round(r.left + r.width * fx);
+                      const y = Math.round(r.top + r.height * fy);
+                      if (document.elementFromPoint(x, y) === wrap) return [x, y];
+                    }
+                  }
+                  return null;
+                }
+                """);
+        if (blank instanceof java.util.List<?> xy) {
+            page.mouse().click(((Number) xy.get(0)).doubleValue(), ((Number) xy.get(1)).doubleValue());
+        } else {
+            page.keyboard().press("Escape");
+        }
+        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(2).toNanos();
+        while (item.count() != 0 && System.nanoTime() < deadline) page.waitForTimeout(100);
+        if (item.count() != 0) {
+            log.warn("表情面板仍可见，遮罩命中={}，弹层数量={}，表情位于弹层内={}", blank != null,
+                    page.locator("#pc-im-popup-container .semi-modal-wrap:visible").count(),
+                    item.first().evaluate("el => !!el.closest('.semi-modal-wrap')"));
+            throw new IllegalStateException("表情面板未关闭，请手动关闭后再检查会话");
+        }
+    }
+
     Locator open(Locator editor) {
         Locator item = spark();
         if (item.count() != 0) throw new IllegalStateException("请先关闭已打开的表情面板，再检查会话");

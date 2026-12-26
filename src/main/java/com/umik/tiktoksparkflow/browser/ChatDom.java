@@ -161,13 +161,21 @@ final class ChatDom {
 
     // 仅在输入框所在面板核对标题，不允许左侧列表或消息正文充当会话标题。
     boolean matches(Locator editor, String target) {
-        if (target == null || target.isBlank()) return false;
-        return "matched".equals(checkTarget(editor, target));
+        return matches(editor, target, false);
     }
 
-    String checkTarget(Locator editor, String target) {
-        return (String) editor.evaluateAll("(nodes, target) => nodes.length === 1 ? ("
+    boolean matches(Locator editor, String target, boolean group) {
+        return "matched".equals(checkTarget(editor, target, group));
+    }
+
+    String checkTarget(Locator editor, String target, boolean group) {
+        if (target == null || target.isBlank()) return "missing";
+        String result = (String) editor.evaluateAll("(nodes, target) => nodes.length === 1 ? ("
                 + CHECK_TARGET + ")(nodes[0], target) : 'missing'", TextNormalizer.normalize(target));
+        if (!result.startsWith("memberCount:")) return result;
+        if (!group) return "different";
+        String fullTitle = result.substring("memberCount:".length());
+        return knownNames.contains(fullTitle) ? "ambiguous" : "matched";
     }
 
     void logEditorFailure(String reason, String target) {

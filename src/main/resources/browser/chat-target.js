@@ -21,7 +21,15 @@
   const box = input.getBoundingClientRect();
   const valid = el => visible(el) && !el.closest(blocked) && !el.contains(input);
   const directText = el => clean([...el.childNodes].filter(n => n.nodeType === 3).map(n => n.nodeValue).join(''));
-  const matches = el => clean(el.innerText) === target || directText(el) === target;
+  // 群聊标题可能把成员数拼在名称后。保留完整标题，由 Java 核对会话类型和同名冲突。
+  const compare = el => {
+    const text = clean(el.innerText);
+    if (text === target || directText(el) === target) return 'matched';
+    if (text.startsWith(target) && /^(?:\(\s*[1-9]\d{0,5}\s*人?\s*\)|（\s*[1-9]\d{0,5}\s*人?\s*）)$/.test(text.slice(target.length).trim())) {
+      return 'memberCount:' + text;
+    }
+    return 'different';
+  };
 
   // 只沿编辑器到会话面板的路径向上找。不能跨到同时包含左侧会话列表的公共祖先。
   let depth = 0;
@@ -54,11 +62,12 @@
         const leaves = fields.filter(el => !fields.some(child => child !== el && el.contains(child)));
         if (!leaves.length) continue;
         if (leaves.length !== 1) return 'ambiguous';
-        return matches(leaves[0]) ? 'matched' : 'different';
+        return compare(leaves[0]);
       }
-      if (matches(root)) return 'matched';
+      const result = compare(root);
+      if (result !== 'different') return result;
       const label = [...root.querySelectorAll('span,div,b,strong')].find(el => valid(el) && directText(el));
-      if (label && matches(label)) return 'matched';
+      if (label && compare(label) !== 'different') return compare(label);
       if (outer.length && clean(root.innerText)) return 'different';
     }
   }
