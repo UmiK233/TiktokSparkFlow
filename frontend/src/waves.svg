@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 240" preserveAspectRatio="none">
+ <defs>
+  <linearGradient id="sky" x2="1" y2=".25">
+   <stop stop-color="#e4deff"/><stop offset=".43" stop-color="#e6d0ff"/><stop offset=".78" stop-color="#9477ff"/><stop offset="1" stop-color="#d6bbff"/>
+  </linearGradient>
+  <linearGradient id="silk" x1=".42" y1=".27" x2=".61" y2=".81">
+   <stop stop-color="#fffaff"/><stop offset=".28" stop-color="#e2dbff"/><stop offset=".7" stop-color="#b1a2ff"/><stop offset="1" stop-color="#9860f9"/>
+  </linearGradient>
+  <linearGradient id="rose" x1=".37" y1=".31" x2=".67" y2=".77">
+   <stop stop-color="#af74ff"/><stop offset=".46" stop-color="#ffc0ee"/><stop offset="1" stop-color="#ffedcf"/>
+  </linearGradient>
+  <linearGradient id="sun" x1=".24" y1=".37" x2=".87" y2=".69">
+   <stop stop-color="#cc61eb"/><stop offset=".55" stop-color="#ff969f"/><stop offset="1" stop-color="#ffd2b9"/>
+  </linearGradient>
+  <radialGradient id="glow"><stop stop-color="#fff"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+ </defs>
+ <path fill="url(#sky)" d="M0 0H600V240H0Z"/>
+ <ellipse cx="478" cy="86" rx="163" ry="92" opacity=".78" fill="url(#glow)"/>
+ <g stroke="#fff" stroke-opacity=".5">
+ <path fill="url(#silk)" d="M135 265C265 84 453 169 552 -15H610V260Z"/>
+ <path fill="url(#rose)" d="M248 266C458 205 475 98 552 -15H610V260Z"/>
+ <path fill="url(#sun)" d="M309 265C394 144 513 188 610 83V260Z"/>
+ </g>
+</svg>
