@@ -37,5 +37,6 @@ build/
 /data/
 /.m2-cache/
 /logs/
+/debug.log
 /frontend/node_modules/
 /frontend/dist/

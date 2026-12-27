@@ -1,7 +1,6 @@
 package com.umik.tiktoksparkflow.job;
 
 import com.umik.tiktoksparkflow.dto.BulkSendCommand;
-import com.umik.tiktoksparkflow.enums.SendTaskStatus;
 import com.umik.tiktoksparkflow.service.RuntimeSettingsService;
 import com.umik.tiktoksparkflow.service.SendTaskService;
 import com.umik.tiktoksparkflow.utils.Gmt8Time;
@@ -65,7 +64,7 @@ public class AutoSendJob {
             return;
         }
         try {
-            if (hasActiveTask()) {
+            if (sendTaskService.hasActiveTask()) {
                 log.warn("存在未完成的发送任务，本次自动触发已跳过");
                 return;
             }
@@ -82,12 +81,4 @@ public class AutoSendJob {
         }
     }
 
-    private boolean hasActiveTask() {
-        return sendTaskService.list().stream()
-                .map(SendTaskVO::status)
-                .anyMatch(status -> status == SendTaskStatus.PENDING
-                        || status == SendTaskStatus.RUNNING
-                        || status == SendTaskStatus.WAITING_FOR_LOGIN
-                        || status == SendTaskStatus.WAITING_FOR_VERIFICATION);
-    }
 }

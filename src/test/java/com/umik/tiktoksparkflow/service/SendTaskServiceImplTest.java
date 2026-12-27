@@ -35,6 +35,138 @@ import static org.mockito.Mockito.when;
 
 class SendTaskServiceImplTest {
     @Test
+    void pagesSummariesAndLoadsOlderDetailsOnlyOnDemand() {
+        var mapper = mock(SendTaskMapper.class);
+        var history = java.util.stream.IntStream.range(0, 45).mapToObj(i -> new SendTaskEntity(
+                "task-" + i, SendTaskStatus.COMPLETED, "消息", true, List.of("好友"),
+                1, 1, 1, 1, 0, 0, "", List.of(new SendTaskItemEntity("好友", SendTaskItemStatus.SENT,
+                "成功", "2026-08-04 10:00:00")), "2026-08-04 10:00:%02d".formatted(i),
+                "", "", false, "", java.util.Map.of())).toList();
+        when(mapper.loadAll()).thenReturn(history);
+        when(mapper.load("task-0")).thenReturn(history.get(0));
+        var service = service(mock(BrowserRuntime.class), mock(FriendSelectionMapper.class), mapper,
+                mock(SendHistoryMapper.class), mock(RuntimeSettingsService.class));
+        try {
+            service.restoreTasks();
+            var page = service.page(1, 20);
+            assertEquals(45, page.total());
+            assertEquals(20, page.items().size());
+            assertEquals("task-44", page.items().get(0).taskId());
+            assertEquals(5, service.page(3, 20).items().size());
+            assertEquals(0, service.page(Integer.MAX_VALUE, 100).items().size());
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> service.page(0, 20));
+            verify(mapper, never()).load(anyString());
+            assertEquals(List.of("好友"), service.get("task-0").targets());
+            verify(mapper).load("task-0");
+        } finally {
+            service.destroy();
+        }
+    }
+
+    @Test
+    void sortsFromOneSnapshotAndTerminatesOnSessionFailure() {
+        var runtime = mock(BrowserRuntime.class);
+        when(runtime.retainForTask()).thenThrow(new IllegalStateException("browser unavailable"));
+        var selection = mock(FriendSelectionMapper.class);
+        when(selection.load()).thenReturn(new FriendSelectionEntity(List.of("群", "乙", "甲")));
+        var friends = mock(FriendListMapper.class);
+        when(friends.load()).thenReturn(new com.umik.tiktoksparkflow.entity.FriendListEntity(
+                List.of("群", "乙", "甲"), java.util.Map.of(),
+                java.util.Map.of("群", com.umik.tiktoksparkflow.enums.ConversationType.GROUP,
+                        "乙", com.umik.tiktoksparkflow.enums.ConversationType.DEFAULT), ""));
+        var mapper = mock(SendTaskMapper.class);
+        var service = new SendTaskServiceImpl(new TiktokSenderConfiguration(), new SendReceiptParser(),
+                new SingleUserProfileGuard(), runtime, selection, friends, mapper, mock(SendHistoryMapper.class),
+                mock(RuntimeSettingsService.class), mock(LoginExpiryEmailNotifier.class));
+        try {
+            var created = service.create(new BulkSendCommand("消息", true));
+            assertEquals(List.of("乙", "甲", "群"), created.targets());
+            verify(friends, times(1)).load();
+            var done = awaitTerminal(service, created.taskId());
+            assertEquals(SendTaskStatus.FAILED, done.status());
+            org.junit.jupiter.api.Assertions.assertNotNull(done.finishedAt());
+            org.junit.jupiter.api.Assertions.assertFalse(service.hasActiveTask());
+            verify(mapper).save(org.mockito.ArgumentMatchers.argThat(t -> t.status() == SendTaskStatus.FAILED));
+        } finally {
+            service.destroy();
+        }
+    }
+
+    @Test
+    void releasesActiveSlotEvenIfTerminalWriteFails() {
+        var mapper = mock(SendTaskMapper.class);
+        org.mockito.Mockito.doNothing().doThrow(new IllegalStateException("disk full")).when(mapper).save(any());
+        var selection = mock(FriendSelectionMapper.class);
+        when(selection.load()).thenReturn(new FriendSelectionEntity(List.of("好友")));
+        var service = service(mock(BrowserRuntime.class), selection, mapper,
+                mock(SendHistoryMapper.class), mock(RuntimeSettingsService.class));
+        try {
+            var task = service.create(new BulkSendCommand("消息", true));
+            awaitTerminal(service, task.taskId());
+            var page = service.page(1, 20);
+            org.junit.jupiter.api.Assertions.assertFalse(page.hasActive());
+            assertEquals(SendTaskStatus.FAILED, page.items().get(0).status());
+            org.junit.jupiter.api.Assertions.assertTrue(page.items().get(0).detail().contains("状态未保存"));
+        } finally {
+            service.destroy();
+        }
+    }
+
+    @Test
+    void confirmedSendSurvivesHistoryFailureAndRestart() {
+        var runtime = mock(BrowserRuntime.class);
+        var selection = mock(FriendSelectionMapper.class);
+        var mapper = mock(SendTaskMapper.class);
+        var history = mock(SendHistoryMapper.class);
+        var settings = mock(RuntimeSettingsService.class);
+        when(settings.get()).thenReturn(new RuntimeSettingsVO(false, "00:00", "续火花", true, false, true, false,
+                "", "", 587, "", "", "", true, "subject", "content"));
+        when(selection.load()).thenReturn(new FriendSelectionEntity(List.of("好友")));
+        when(runtime.execute(any())).thenReturn(com.umik.tiktoksparkflow.utils.Gmt8Time.now());
+        org.mockito.Mockito.doThrow(new IllegalStateException("disk full")).when(history).record(any());
+        var first = service(runtime, selection, mapper, history, settings);
+        var restored = service(runtime, selection, mapper, history, settings);
+        try {
+            var command = new BulkSendCommand("续火花", true);
+            var done = awaitTerminal(first, first.create(command).taskId());
+            assertEquals(SendTaskStatus.COMPLETED, done.status());
+            assertEquals(1, done.succeeded());
+            assertEquals(0, done.failed());
+            assertEquals(SendTaskItemStatus.SENT_RECORD_FAILED, done.results().get(0).status());
+            var saved = org.mockito.ArgumentCaptor.forClass(SendTaskEntity.class);
+            verify(mapper, org.mockito.Mockito.atLeastOnce()).save(saved.capture());
+            when(mapper.loadAll()).thenReturn(List.of(saved.getValue()));
+            restored.restoreTasks();
+            assertEquals(1, awaitTerminal(restored, restored.create(command).taskId()).skipped());
+            verify(runtime, times(1)).execute(any());
+        } finally {
+            first.destroy();
+            restored.destroy();
+        }
+    }
+
+    @Test
+    void restoreHonoursPersistedCancellation() {
+        var runtime = mock(BrowserRuntime.class);
+        var mapper = mock(SendTaskMapper.class);
+        when(mapper.loadAll()).thenReturn(List.of(new SendTaskEntity(
+                "cancel", SendTaskStatus.RUNNING, "续火花", true, List.of("好友"),
+                0, 1, 0, 0, 0, 0, "好友", List.of(), "2026-08-04 10:00:00",
+                "2026-08-04 10:00:00", "", true, "已请求取消", java.util.Map.of())));
+        var tasks = service(runtime, mock(FriendSelectionMapper.class), mapper,
+                mock(SendHistoryMapper.class), mock(RuntimeSettingsService.class));
+        try {
+            tasks.restoreTasks();
+            assertEquals(SendTaskStatus.CANCELLED, tasks.get("cancel").status());
+            verify(mapper).save(org.mockito.ArgumentMatchers.argThat(
+                    saved -> saved.status() == SendTaskStatus.CANCELLED && saved.currentTarget().isEmpty()));
+            verify(runtime, never()).retainForTask();
+        } finally {
+            tasks.destroy();
+        }
+    }
+
+    @Test
     @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "chat.dom.test", matches = "true")
     void groupSparkDryRunChecksPickerWithoutSending(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) {
         var config = new TiktokSenderConfiguration();

@@ -20,6 +20,9 @@ import java.time.Duration;
 import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Collections;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * 封装单用户流程中对抖音创作者中心页面的全部操作。
@@ -33,6 +36,9 @@ public final class TiktokCreatorClient {
     private final ChatDom dom;
     private boolean openedChatForAuthentication;
     private boolean selectedGroup;
+    // 每个目标使用新客户端，但共享页面。部分群消息标签没有 aria-selected。
+    private static final Set<Page> GROUP_PAGES = Collections.synchronizedSet(
+            Collections.newSetFromMap(new WeakHashMap<>()));
     private String selectedTarget;
     private static final String FRIEND_LIST_LOADING_SELECTOR =
             "#sub-app div[class*='semi-spin']";
@@ -296,10 +302,10 @@ public final class TiktokCreatorClient {
         new SparkPicker(page).dismissIfOpen();
         boolean defaultList = ConversationType.DEFAULT.tabText().equals(tabText)
                 || (ConversationType.FRIEND.tabText().equals(tabText) && dom.tab(tabText).count() == 0);
-        boolean reuse = defaultList && firstFriendEntryVisible()
+        boolean reuse = defaultList && !GROUP_PAGES.contains(page) && firstFriendEntryVisible()
                 && dom.tab(ConversationType.GROUP.tabText()).and(page.locator("[aria-selected='true']")).count() == 0;
         if (reuse) {
-            if (scanCurrentList(targetNickname, tabText)) return true;
+            if (scanCurrentList(targetNickname, tabText, true)) return true;
             // 进入会话后可能只剩精简列表。仅在查找未命中后恢复首页一次。
             requireNoRiskVerification();
             log.info("当前会话列表未命中，重新打开私信首页");
@@ -309,8 +315,9 @@ public final class TiktokCreatorClient {
                 navigateToChat();
                 page.waitForTimeout(800);
             }
-            openConversationTab(tabText);
-            page.waitForTimeout(800);
+            boolean group = ConversationType.GROUP.tabText().equals(tabText);
+            openConversationTab(tabText, group ? targetNickname : null);
+            if (!group) page.waitForTimeout(800);
             if (!waitForConversationListReady(Duration.ofSeconds(60))) {
                 throw new IllegalStateException(tabText + "列表加载超时" + dom.diagnostics());
             }
@@ -319,10 +326,11 @@ public final class TiktokCreatorClient {
             if (!tryOtherTab) throw failure;
             return false;
         }
-        return scanCurrentList(targetNickname, tabText);
+        return scanCurrentList(targetNickname, tabText, false);
     }
 
-    private boolean scanCurrentList(String targetNickname, String tabText) {
+    private boolean scanCurrentList(String targetNickname, String tabText, boolean reuse) {
+        int idleRounds = 0;
         resetFriendListToTop();
         long deadline = System.nanoTime() + properties.getFriendScanTimeout().toNanos();
         long idleTimeoutNanos = Duration.ofSeconds(15).toNanos();
@@ -350,11 +358,17 @@ public final class TiktokCreatorClient {
             }
             String currentSignature = signature.toString();
             long now = System.nanoTime();
-            if (!currentSignature.equals(previousSignature)) {
+            boolean changed = !currentSignature.equals(previousSignature);
+            if (changed) {
                 lastListActivity = now;
             }
             previousSignature = currentSignature;
             boolean scrolled = scrollFriendList();
+            // 仅快速放弃复用的旧列表，重新打开首页后仍按完整超时扫描。
+            if (reuse) {
+                idleRounds = changed || scrolled || friendListLoadingVisible() ? 0 : idleRounds + 1;
+                if (idleRounds >= 3) break;
+            }
             if (scrolled) {
                 lastListActivity = now;
             } else if (friendListEndVisible() || now - lastListActivity >= idleTimeoutNanos) {
@@ -554,16 +568,23 @@ public final class TiktokCreatorClient {
         page.navigate(CHAT_URL, new Page.NavigateOptions()
                 .setWaitUntil(WaitUntilState.DOMCONTENTLOADED)
                 .setTimeout(properties.getNavigationTimeout().toMillis()));
+        GROUP_PAGES.remove(page);
     }
 
     private ConversationType openConversationTab(String tabText) {
+        return openConversationTab(tabText, null);
+    }
+
+    private ConversationType openConversationTab(String tabText, String groupTarget) {
         boolean group = ConversationType.GROUP.tabText().equals(tabText);
         boolean useDefault = ConversationType.DEFAULT.tabText().equals(tabText);
         long fallbackAt = System.nanoTime() + Duration.ofSeconds(2).toNanos();
         long deadline = System.nanoTime() + CONVERSATION_TAB_READY_TIMEOUT.toNanos();
         while (System.nanoTime() < deadline) {
             try {
-                if (!useDefault && tryOpenConversationTab(tabText)) {
+                if (!useDefault && tryOpenConversationTab(tabText, groupTarget)) {
+                    if (group) GROUP_PAGES.add(page);
+                    else GROUP_PAGES.remove(page);
                     return group ? ConversationType.GROUP : ConversationType.FRIEND;
                 }
             } catch (com.microsoft.playwright.TimeoutError timeout) {
@@ -582,15 +603,37 @@ public final class TiktokCreatorClient {
                 + "”标签页" + dom.diagnostics());
     }
 
-    private boolean tryOpenConversationTab(String tabText) {
+    private boolean tryOpenConversationTab(String tabText, String groupTarget) {
         Locator tab = dom.tab(tabText);
         if (tab.count() != 1) return false;
         if (tab.and(page.locator("[aria-selected='true']")).count() == 1) return true;
+        var before = groupTarget == null ? List.<String>of() : visibleNames();
         tab.click(new Locator.ClickOptions().setTimeout(2000));
-        page.waitForTimeout(600);
+        if (groupTarget == null) page.waitForTimeout(600);
+        else waitForGroupRows(before, groupTarget);
         if (tab.count() != 1) return false;
         String selected = tab.getAttribute("aria-selected", new Locator.GetAttributeOptions().setTimeout(1500));
         return !"false".equals(selected);
+    }
+
+    private List<String> visibleNames() {
+        return dom.snapshot().stream().map(ChatDom.Row::name).toList();
+    }
+
+    private void waitForGroupRows(List<String> before, String target) {
+        long start = System.nanoTime();
+        long deadline = start + Duration.ofMillis(1400).toNanos();
+        List<String> previous = List.of();
+        while (System.nanoTime() < deadline) {
+            page.waitForTimeout(100);
+            var names = friendListLoadingVisible() ? List.<String>of() : visibleNames();
+            // 新列表连续两次稳定且已出现目标才提前结束，后续仍检查重名和会话标题。
+            if (!names.equals(before) && names.equals(previous) && names.contains(target)) {
+                log.info("群消息列表已就绪，等待 {}ms", Duration.ofNanos(System.nanoTime() - start).toMillis());
+                return;
+            }
+            previous = names;
+        }
     }
 
     private boolean firstFriendEntryVisible() {

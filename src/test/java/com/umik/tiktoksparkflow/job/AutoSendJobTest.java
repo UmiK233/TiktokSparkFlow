@@ -33,7 +33,7 @@ class AutoSendJobTest {
     @Test
     void 已有未完成任务时跳过本次自动触发() {
         SendTaskService sendTaskService = mock(SendTaskService.class);
-        when(sendTaskService.list()).thenReturn(List.of(task("running", SendTaskStatus.RUNNING)));
+        when(sendTaskService.hasActiveTask()).thenReturn(true);
         AutoSendJob job = new AutoSendJob(settings(true, "续火花", true), sendTaskService);
 
         job.runDaily();
@@ -44,7 +44,7 @@ class AutoSendJobTest {
     @Test
     void 启用后按配置创建发送任务() {
         SendTaskService sendTaskService = mock(SendTaskService.class);
-        when(sendTaskService.list()).thenReturn(List.of());
+        when(sendTaskService.hasActiveTask()).thenReturn(false);
         when(sendTaskService.create(any())).thenReturn(task("auto-task", SendTaskStatus.PENDING));
         AutoSendJob job = new AutoSendJob(settings(true, "今日续火花", true), sendTaskService);
 

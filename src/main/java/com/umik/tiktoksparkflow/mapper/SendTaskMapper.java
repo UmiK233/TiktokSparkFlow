@@ -26,19 +26,24 @@ public class SendTaskMapper {
         this.objectMapper = objectMapper;
     }
 
-    public synchronized List<SendTaskEntity> loadAll() {
+    public synchronized Iterable<SendTaskEntity> loadAll() {
         if (!Files.isDirectory(directory)) {
             return List.of();
         }
         try (var files = Files.list(directory)) {
-            return files
+            var paths = files
                     .filter(path -> path.getFileName().toString().endsWith(".json"))
-                    .map(this::read)
-                    .sorted(Comparator.comparing(SendTaskEntity::createdAt).reversed())
+                    .sorted(Comparator.reverseOrder())
                     .toList();
+            return () -> paths.stream().map(this::read).iterator();
         } catch (IOException error) {
             throw new IllegalStateException("读取发送任务目录失败：" + directory, error);
         }
+    }
+
+    public synchronized SendTaskEntity load(String taskId) {
+        if (!taskId.matches("[a-zA-Z0-9_-]+")) throw new IllegalArgumentException("无效任务编号");
+        return read(taskFile(taskId));
     }
 
     public synchronized void save(SendTaskEntity task) {

@@ -456,6 +456,24 @@ class ChatDomTest {
     }
 
     @Test
+    void waitsForNewGroupRowsWithoutClickingSameNamedFriend() {
+        try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
+            var page = browser.newPage();
+            page.setContent("""
+                    <button role="tab" onclick="setTimeout(() => {
+                      document.querySelector('ul').innerHTML = '<li><img><span class=nickname>同名</span></li>';
+                      document.querySelector('li').onclick=()=>window.clicked='group';
+                    }, 300)">群消息</button>
+                    <ul><li onclick="window.clicked='friend'"><img><span class="nickname">同名</span></li>
+                    <li><img><span class="nickname">其他</span></li></ul>
+                    """);
+            var client = new TiktokCreatorClient(page, new TiktokSenderConfiguration(), new SendReceiptParser());
+            client.selectFriend("同名", ConversationType.GROUP);
+            assertEquals("group", page.evaluate("window.clicked"));
+        }
+    }
+
+    @Test
     void scansPastAmbiguousTabsAndLoadsAnotherRowOnScroll() {
         try (var playwright = Playwright.create();
              var browser = playwright.chromium().launch()) {
@@ -502,7 +520,12 @@ class ChatDomTest {
             assertTrue(snapshot.friends().contains("滚动后加载"));
             assertEquals(ConversationType.DEFAULT, snapshot.conversationTypes().get("会话1"));
             assertEquals(ConversationType.GROUP, snapshot.conversationTypes().get("会话63"));
+            // 模拟群标签丢失选中属性，且群里有同名目标，不能在旧列表点击。
+            page.evaluate("document.querySelector('[role=tab]').removeAttribute('aria-selected')");
+            page.evaluate("document.querySelector('li .nickname').textContent='会话1'");
+            client = new TiktokCreatorClient(page, new TiktokSenderConfiguration(), new SendReceiptParser());
             client.selectFriend("会话1", ConversationType.DEFAULT);
+            assertEquals(2, loads.get(), "从群聊返回默认列表时必须先恢复私信首页");
             assertEquals("会话1", page.locator("header").innerText());
             page.evaluate("window.reuseProbe = true");
             // 定时任务为每个好友创建新客户端，但应复用原页面。
@@ -512,6 +535,12 @@ class ChatDomTest {
             client.selectFriend("会话2", ConversationType.FRIEND);
             assertEquals(true, page.evaluate("window.reuseProbe"));
             assertEquals("会话2", page.locator("header").innerText());
+            page.evaluate("document.querySelectorAll('li:not(:first-child)').forEach(row => row.remove())");
+            long start = System.nanoTime();
+            client.selectFriend("会话3", ConversationType.DEFAULT);
+            assertTrue(System.nanoTime() - start < java.time.Duration.ofSeconds(12).toNanos());
+            assertEquals(3, loads.get());
+            assertEquals("会话3", page.locator("header").innerText());
         }
     }
 

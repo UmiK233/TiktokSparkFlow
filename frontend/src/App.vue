@@ -47,6 +47,11 @@ const syncing = ref(false)
 const savingSelection = ref(false)
 const sendingAll = ref(false)
 const tasks = ref([])
+const taskPage = ref(1)
+const taskTotal = ref(0)
+const hasActiveTasks = ref(false)
+let taskRequest = 0
+let loadingTasks = false
 const history = ref({ date: '', records: [] })
 const individualDialogVisible = ref(false)
 const individualAction = ref('')
@@ -365,8 +370,8 @@ async function testDailyTask() {
       confirmButtonText: sendMessage ? '确认真实发送' : '开始检查',
       cancelButtonText: '取消', type: sendMessage ? 'warning' : 'info',
     })
-    const current = await request('/api/send-tasks')
-    if (current.some(taskActive)) {
+    const current = await request('/api/send-tasks/page?size=1')
+    if (current.hasActive) {
       return ElMessage.warning('已有任务正在执行或等待处理，请稍后再试')
     }
     await request('/api/send-tasks', {
@@ -383,7 +388,16 @@ async function testDailyTask() {
 
 const retryingTask = ref('')
 const failureTask = ref(null)
-const failedItems = computed(() => failureTask.value?.results?.filter(item => item.status === 'FAILED') ?? [])
+const failedItems = computed(() => failureTask.value?.results?.filter(item =>
+  ['FAILED', 'SENT_RECORD_FAILED'].includes(item.status)) ?? [])
+
+async function showTaskDetails(row) {
+  try {
+    failureTask.value = await request(`/api/send-tasks/${encodeURIComponent(row.taskId)}`)
+  } catch (error) {
+    ElMessage.error(error.message)
+  }
+}
 const unconfirmed = item => /发送或等待抖音回执超时|发送操作超时|等待抖音回执超时/.test(item.detail)
 const taskActive = task => ['PENDING', 'RUNNING', 'WAITING_FOR_LOGIN', 'WAITING_FOR_VERIFICATION'].includes(task.status)
 
@@ -397,6 +411,7 @@ async function retryFailed(task) {
       '重试失败好友', { type: 'warning', confirmButtonText: '确认重试', cancelButtonText: '取消' },
     )
     await request(`/api/send-tasks/${encodeURIComponent(task.taskId)}/retry-failed`, { method: 'POST' })
+    taskPage.value = 1
     ElMessage.success('已创建失败好友重试任务')
     await loadTasks()
   } catch (error) {
@@ -406,23 +421,31 @@ async function retryFailed(task) {
   }
 }
 
-watch(() => phase.value === 'workspace' && activeView.value === 'tasks' && tasks.value.some(taskActive),
+watch(() => phase.value === 'workspace' && ['friends', 'tasks'].includes(activeView.value) && hasActiveTasks.value,
   (running, _, onCleanup) => {
     if (!running) return
-    const timer = window.setInterval(loadTasks, 3000)
+    const timer = window.setInterval(() => { if (!loadingTasks) loadTasks() }, 1000)
     onCleanup(() => window.clearInterval(timer))
   })
 
 async function loadTasks() {
+  const id = ++taskRequest
+  loadingTasks = true
   try {
-    tasks.value = await request('/api/send-tasks')
-    const waiting = tasks.value.find((task) => task.status === 'WAITING_FOR_VERIFICATION')
-    if (waiting && !notifiedVerificationTasks.has(waiting.taskId)) {
-      notifiedVerificationTasks.add(waiting.taskId)
+    const data = await request(`/api/send-tasks/page?page=${taskPage.value}&size=20`)
+    if (id !== taskRequest) return
+    tasks.value = data.items
+    taskTotal.value = data.total
+    hasActiveTasks.value = data.hasActive
+    const waiting = data.verificationTaskId
+    if (waiting && !notifiedVerificationTasks.has(waiting)) {
+      notifiedVerificationTasks.add(waiting)
       notifyRiskVerification('身份验证')
     }
   } catch (error) {
-    if (phase.value === 'workspace') ElMessage.error(error.message)
+    if (id === taskRequest && phase.value === 'workspace') ElMessage.error(error.message)
+  } finally {
+    if (id === taskRequest) loadingTasks = false
   }
 }
 
@@ -435,6 +458,7 @@ async function loadHistory() {
 }
 
 async function switchView(view) {
+  taskPage.value = 1
   activeView.value = view
   if (view === 'friends' || view === 'tasks') await loadTasks()
   if (view === 'history') await loadHistory()
@@ -675,6 +699,9 @@ onBeforeUnmount(() => {
               <template #default="{ row }">
                 <el-tag v-if="row.sendMessage === false" type="info" size="small">仅检查 · 未发送</el-tag>
                 <div>{{ row.message }}</div>
+                <el-button v-if="row.historyWarnings" link type="warning" @click="showTaskDetails(row)">
+                  {{ row.historyWarnings }} 条已发送，历史保存失败
+                </el-button>
               </template>
             </el-table-column>
             <el-table-column prop="createdAt" label="创建时间" min-width="180" />
@@ -683,20 +710,22 @@ onBeforeUnmount(() => {
             <el-table-column label="状态" width="140"><template #default="scope"><el-tag :type="taskType(scope.row.status)" effect="plain">{{ scope.row.status }}</el-tag></template></el-table-column>
             <el-table-column label="失败" width="105">
               <template #default="{ row }">
-                <el-button v-if="row.failed" link type="danger" @click="failureTask = row">{{ row.failed }} · 详情</el-button>
+                <el-button v-if="row.failed" link type="danger" @click="showTaskDetails(row)">{{ row.failed }} · 详情</el-button>
                 <span v-else>0</span>
               </template>
             </el-table-column>
             <el-table-column label="操作" fixed="right" width="145">
               <template #default="{ row }">
                 <el-button v-if="row.failed && !taskActive(row)" link type="primary"
-                  :loading="retryingTask === row.taskId" :disabled="!!retryingTask || tasks.some(taskActive)"
+                  :loading="retryingTask === row.taskId" :disabled="!!retryingTask || hasActiveTasks"
                   @click="retryFailed(row)">重试失败好友</el-button>
                 <span v-else>—</span>
               </template>
             </el-table-column>
             <el-table-column prop="detail" label="说明" min-width="220" />
           </el-table>
+          <el-pagination v-if="taskTotal > 20" v-model:current-page="taskPage" :page-size="20"
+            :total="taskTotal" layout="prev, pager, next" :pager-count="5" @current-change="loadTasks" />
         </section>
 
         <section v-else-if="activeView === 'history'" class="standalone-panel panel">
