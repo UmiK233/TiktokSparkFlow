@@ -86,7 +86,7 @@ public final class TiktokCreatorClient {
             return true;
         }
         if (!page.url().startsWith(CHAT_URL)) {
-            navigateToChat();
+            navigateForWorkspace();
             openedChatForAuthentication = true;
         }
         return waitForWorkspace(properties.getAuthenticationCheckTimeout());
@@ -312,7 +312,7 @@ public final class TiktokCreatorClient {
         }
         try {
             if (reuse || defaultList || dom.tab(tabText).count() != 1) {
-                navigateToChat();
+                navigateForWorkspace();
                 page.waitForTimeout(800);
             }
             boolean group = ConversationType.GROUP.tabText().equals(tabText);
@@ -484,6 +484,7 @@ public final class TiktokCreatorClient {
     private boolean waitForConversationListReady(Duration readyTimeout) {
         long deadline = System.nanoTime() + readyTimeout.toNanos();
         while (System.nanoTime() < deadline) {
+            requireNoRiskVerification();
             if (firstFriendEntryVisible()) {
                 return true;
             }
@@ -564,6 +565,21 @@ public final class TiktokCreatorClient {
         return receipt;
     }
 
+    // 调用方会等待工作区或会话列表。避免无关脚本阻塞 DOMContentLoaded。
+    private void navigateForWorkspace() {
+        var options = new Page.NavigateOptions().setWaitUntil(WaitUntilState.COMMIT)
+                .setTimeout(properties.getNavigationTimeout().toMillis());
+        try {
+            page.navigate(CHAT_URL, options);
+        } catch (com.microsoft.playwright.TimeoutError timeout) {
+            requireNoRiskVerification();
+            if (loginPromptVisible()) throw timeout;
+            log.warn("私信首页导航超时，发送前重新打开一次");
+            page.navigate(CHAT_URL, options);
+        }
+        GROUP_PAGES.remove(page);
+    }
+
     private void navigateToChat() {
         page.navigate(CHAT_URL, new Page.NavigateOptions()
                 .setWaitUntil(WaitUntilState.DOMCONTENTLOADED)
@@ -578,11 +594,13 @@ public final class TiktokCreatorClient {
     private ConversationType openConversationTab(String tabText, String groupTarget) {
         boolean group = ConversationType.GROUP.tabText().equals(tabText);
         boolean useDefault = ConversationType.DEFAULT.tabText().equals(tabText);
+        // 默认会话没有对应标签，直接使用调用方的列表就绪等待。
+        if (useDefault) return ConversationType.DEFAULT;
         long fallbackAt = System.nanoTime() + Duration.ofSeconds(2).toNanos();
         long deadline = System.nanoTime() + CONVERSATION_TAB_READY_TIMEOUT.toNanos();
         while (System.nanoTime() < deadline) {
             try {
-                if (!useDefault && tryOpenConversationTab(tabText, groupTarget)) {
+                if (tryOpenConversationTab(tabText, groupTarget)) {
                     if (group) GROUP_PAGES.add(page);
                     else GROUP_PAGES.remove(page);
                     return group ? ConversationType.GROUP : ConversationType.FRIEND;
@@ -593,7 +611,7 @@ public final class TiktokCreatorClient {
                 requireNoRiskVerification();
                 log.info("群消息标签暂不可操作，等待页面就绪后重试");
             }
-            if (!group && (useDefault || System.nanoTime() >= fallbackAt) && firstFriendEntryVisible()) {
+            if (!group && System.nanoTime() >= fallbackAt && firstFriendEntryVisible()) {
                 log.info("使用当前会话列表，{}", dom.diagnostics());
                 return ConversationType.DEFAULT;
             }
@@ -638,8 +656,7 @@ public final class TiktokCreatorClient {
 
     private boolean firstFriendEntryVisible() {
         try {
-            Locator entries = friendEntries();
-            return entries.count() > 0 && entries.first().isVisible();
+            return friendEntries().count() > 0;
         } catch (RuntimeException ignored) {
             return false;
         }

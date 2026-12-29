@@ -22,6 +22,29 @@ import static org.mockito.Mockito.*;
 @EnabledIfSystemProperty(named = "chat.dom.test", matches = "true")
 class ChatDomTest {
     @Test
+    void defaultListCanArriveLateWhileDeferredScriptBlocksDomReady() {
+        try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
+            var page = browser.newPage();
+            page.route("**/*", route -> {
+                if (route.request().url().endsWith("/slow.js")) return;
+                route.fulfill(new Route.FulfillOptions().setContentType("text/html; charset=utf-8").setBody("""
+                        <script defer src="/slow.js"></script>
+                        <button role="tab">群消息</button>
+                        <header></header><textarea placeholder="消息"></textarea>
+                        <ul hidden><li onclick="document.querySelector('header').innerText=this.innerText">
+                        <img><span class="nickname">小明</span></li></ul>
+                        <script>setTimeout(() => document.querySelector('ul').hidden=false, 17000)</script>
+                        """));
+            });
+            var config = new TiktokSenderConfiguration();
+            config.setNavigationTimeout(java.time.Duration.ofSeconds(2));
+            var client = new TiktokCreatorClient(page, config, new SendReceiptParser());
+            client.selectFriend("小明", ConversationType.DEFAULT);
+            assertEquals("小明", page.locator("header").innerText());
+        }
+    }
+
+    @Test
     void slowWorkspaceIsNotMistakenForExpiredLogin() {
         try (var playwright = Playwright.create(); var browser = playwright.chromium().launch()) {
             var page = browser.newPage();
